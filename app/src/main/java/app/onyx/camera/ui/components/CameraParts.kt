@@ -330,14 +330,18 @@ fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit, onLongP
 }
 
 @Composable
-fun ShutterButton(busy: Boolean, accentRing: Boolean, onClick: () -> Unit) {
+/** Shutter. In video modes it's a red record button that morphs into a stop square. */
+fun ShutterButton(busy: Boolean, accentRing: Boolean, onClick: () -> Unit, video: Boolean = false, recording: Boolean = false) {
     val c = LocalOnyx.current
     val view = LocalView.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val inner by animateFloatAsState(
-        when { busy -> 0.62f; pressed -> 0.8f; else -> 1f }, Motion.bouncy(), label = "shutter",
+        when { recording -> 0.5f; busy -> 0.62f; pressed -> 0.8f; else -> 1f }, Motion.bouncy(), label = "shutter",
     )
+    // 1 = circle, 0 = rounded square.
+    val round by animateFloatAsState(if (recording) 0f else 1f, Motion.bouncy(), label = "round")
+    val fill by animateColorAsState(if (video) Color(0xFFE5484D) else c.text, Motion.snappy(), label = "fill")
     val ringColor by animateColorAsState(if (accentRing) c.accent else c.text, Motion.snappy(), label = "ring")
     val spin = rememberInfiniteTransition(label = "spin")
     val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "angle")
@@ -348,19 +352,24 @@ fun ShutterButton(busy: Boolean, accentRing: Boolean, onClick: () -> Unit) {
                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 onClick()
             }
-            .semantics { contentDescription = "Take photo" },
+            .semantics { contentDescription = if (!video) "Take photo" else if (recording) "Stop recording" else "Start recording" },
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val stroke = 4.dp.toPx()
             drawCircle(ringColor, radius = size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
-            if (busy) drawArc(
+            if (busy && !recording) drawArc(
                 c.accent, startAngle = angle, sweepAngle = 80f, useCenter = false,
                 topLeft = Offset(stroke / 2, stroke / 2),
                 size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
                 style = Stroke(stroke),
             )
-            drawCircle(c.text, radius = (size.minDimension / 2 - 9.dp.toPx()) * inner)
+            val r = (size.minDimension / 2 - 9.dp.toPx()) * inner
+            val corner = 6.dp.toPx() + (r - 6.dp.toPx()) * round
+            drawRoundRect(
+                fill, topLeft = Offset(center.x - r, center.y - r), size = androidx.compose.ui.geometry.Size(r * 2, r * 2),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(corner),
+            )
         }
     }
 }

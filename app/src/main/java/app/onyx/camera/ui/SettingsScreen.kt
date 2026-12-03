@@ -207,7 +207,7 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState, onReplayInt
             }
             Note("Location is never saved into photos. Photos go to DCIM/Onyx.")
         }
-        Text("Onyx 0.5 · early build", color = c.textFaint, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("Onyx 0.6 · early build", color = c.textFaint, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 

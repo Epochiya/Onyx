@@ -21,6 +21,10 @@ import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaRecorder
+import app.onyx.camera.data.VideoSpec
+import java.io.File
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
@@ -57,6 +61,8 @@ class CaptureBundle(
  * All camera calls run on one background thread.
  */
 class CameraEngine(context: Context) {
+
+    private val appContext = context.applicationContext
 
     private val manager = context.getSystemService(CameraManager::class.java)
     private val thread = HandlerThread("onyx-camera").apply { start() }
@@ -118,9 +124,11 @@ class CameraEngine(context: Context) {
         controls: ManualControls,
         manual: Boolean,
         night: Boolean = false,
+        video: VideoSpec? = null,
     ) = withContext(dispatcher) {
         closeInternal()
         this@CameraEngine.night = night
+        this@CameraEngine.videoSpec = video
         this@CameraEngine.lens = lens
         this@CameraEngine.format = format
         this@CameraEngine.processing = processing
@@ -155,6 +163,8 @@ class CameraEngine(context: Context) {
         ranges = ControlRanges(c)
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: error("No stream map")
 
+        videoSpec?.let { vs -> configureVideo(dev, texture, map, vs, pid); return }
+
         val jpegSize = pick43(map.getOutputSizes(ImageFormat.JPEG).toList(), Int.MAX_VALUE)
         val rawAllowed = lens.supportsRaw && format.wantsRaw && (pid != null || lens.physicalId == null)
         val rawSizes = if (rawAllowed) map.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList() else null
@@ -185,6 +195,121 @@ class CameraEngine(context: Context) {
 
     /** Which lens is really streaming, for the UI: true when a hidden physical lens is in use. */
     val streamingPhysical get() = physicalId != null
+
+    // ---------------- video ----------------
+
+    private var videoSpec: VideoSpec? = null
+    private var recSurface: Surface? = null
+    private var recorder: MediaRecorder? = null
+    private var videoSize: Size? = null
+
+    private val _recording = MutableStateFlow(false)
+    val recording: StateFlow<Boolean> = _recording
+
+    /** Too bright to keep the 180° shutter even at the lowest ISO: an ND filter is needed. */
+    private val _ndWarning = MutableStateFlow(false)
+    val ndWarning: StateFlow<Boolean> = _ndWarning
+
+    /** True when the camera accepted Onyx Log in place of its own tone curve. */
+    var logActive = false
+        private set
+
+    val recordingSize: Size? get() = videoSize
+
+    /** Preview plus a persistent recorder surface, so recording starts without rebuilding the session. */
+    private suspend fun configureVideo(dev: CameraDevice, texture: SurfaceTexture, map: android.hardware.camera2.params.StreamConfigurationMap, vs: VideoSpec, pid: String?) {
+        val sizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
+        val wide = sizes.filter { abs(it.width.toFloat() / it.height - 16f / 9f) < 0.02f && it.width <= vs.res.width }
+        val size = (wide.ifEmpty { sizes }).maxByOrNull { it.width.toLong() * it.height } ?: error("No video sizes")
+        videoSize = size
+
+        val previewSizes = map.getOutputSizes(SurfaceTexture::class.java).toList()
+        val p = previewSizes.filter { abs(it.width.toFloat() / it.height - 16f / 9f) < 0.02f && it.width <= 1920 }
+            .maxByOrNull { it.width.toLong() * it.height } ?: pick43(previewSizes, 1920)
+        texture.setDefaultBufferSize(p.width, p.height)
+        val previewSurface = Surface(texture)
+        preview = previewSurface
+
+        val rs = MediaCodec.createPersistentInputSurface()
+        // A persistent surface only becomes valid once a recorder has been prepared with it.
+        val probe = File(appContext.cacheDir, "onyx_probe.mp4")
+        newRecorder(vs, size, audio = false, orientation = 0, surface = rs) { setOutputFile(probe.absolutePath) }.release()
+        probe.delete()
+        recSurface = rs
+        rawActive = false
+        session = createSession(dev, listOf(previewSurface, rs), pid)
+    }
+
+    private fun newRecorder(
+        vs: VideoSpec, size: Size, audio: Boolean, orientation: Int, surface: Surface,
+        output: MediaRecorder.() -> Unit,
+    ): MediaRecorder {
+        @Suppress("DEPRECATION")
+        val r = if (android.os.Build.VERSION.SDK_INT >= 31) MediaRecorder(appContext) else MediaRecorder()
+        r.apply {
+            if (audio) setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+            setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            output()
+            setVideoEncodingBitRate(vs.bitrate)
+            setVideoFrameRate(vs.fps)
+            setVideoSize(size.width, size.height)
+            setVideoEncoder(if (vs.hevc) MediaRecorder.VideoEncoder.HEVC else MediaRecorder.VideoEncoder.H264)
+            if (audio) {
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(48_000)
+                setAudioEncodingBitRate(256_000)
+                setAudioChannels(2)
+            }
+            setOrientationHint(orientation)
+            setInputSurface(surface)
+            prepare()
+        }
+        return r
+    }
+
+    /** Frame rate, Onyx Log and the frame time for video requests. */
+    private fun applyVideo(b: CaptureRequest.Builder, c: CameraCharacteristics, vs: VideoSpec) {
+        val ranges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
+        // Prefer a fixed range (24-24) so the frame rate never wanders; else the tightest that reaches it.
+        val fixed = ranges.firstOrNull { it.lower == vs.fps && it.upper == vs.fps }
+            ?: ranges.filter { it.upper == vs.fps }.maxByOrNull { it.lower }
+        fixed?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+
+        val modes = c.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)?.toList().orEmpty()
+        logActive = vs.log && CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE in modes
+        if (logActive) {
+            b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+            b.set(CaptureRequest.TONEMAP_CURVE, OnyxLog.tonemapCurve(c.get(CameraCharacteristics.TONEMAP_MAX_CURVE_POINTS) ?: 32))
+        }
+    }
+
+    /** Starts recording into [fd]. [audio] needs the microphone permission. */
+    suspend fun startRecording(fd: java.io.FileDescriptor, deviceOrientation: Int, audio: Boolean) = withContext(dispatcher) {
+        val vs = videoSpec ?: error("Not in a video mode")
+        val size = videoSize ?: error("Camera not ready")
+        val rs = recSurface ?: error("Camera not ready")
+        val c = chars ?: error("Camera not ready")
+        val r = newRecorder(vs, size, audio, jpegOrientation(streamChars ?: c, deviceOrientation), rs) { setOutputFile(fd) }
+        recorder = r
+        repeat()
+        r.start()
+        _recording.value = true
+    }
+
+    /** Stops recording. Returns false if the clip was too short to keep. */
+    suspend fun stopRecording(): Boolean = withContext(dispatcher) {
+        val r = recorder ?: return@withContext false
+        recorder = null
+        _recording.value = false
+        val ok = runCatching { r.stop() }.isSuccess
+        r.release()
+        repeat()
+        ok
+    }
+
+    /** Loudest input since the last call (0..32767), for the audio meters. */
+    fun amplitude(): Int = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
 
     suspend fun stop() = withContext(dispatcher) { closeInternal() }
 
@@ -289,8 +414,11 @@ class CameraEngine(context: Context) {
         val dev = device ?: return
         val p = preview ?: return
         runCatching {
-            val b = dev.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+            val template = if (videoSpec != null) CameraDevice.TEMPLATE_RECORD else CameraDevice.TEMPLATE_PREVIEW
+            val b = dev.createCaptureRequest(template).apply {
                 addTarget(p)
+                // Frames go to the recorder only while recording.
+                if (recorder != null) recSurface?.let { addTarget(it) }
                 applyCommon(this, still = false, orientation = 0)
             }
             s.setRepeatingRequest(b.build(), previewCallback, handler)
@@ -316,7 +444,10 @@ class CameraEngine(context: Context) {
         }
     }
 
-    private fun manualExposure() = manual && (controls.iso != null || controls.exposureNs != null)
+    /** Cine's 180° shutter: half the frame time, e.g. 1/48 s at 24 fps. */
+    private fun lockedShutter(): Long? = videoSpec?.takeIf { it.shutter180 && manual }?.let { 1_000_000_000L / (2L * it.fps) }
+
+    private fun manualExposure() = manual && (controls.iso != null || controls.exposureNs != null || lockedShutter() != null)
 
     /**
      * When only one of shutter or ISO is manual, pick the other so the picture keeps the
@@ -327,11 +458,13 @@ class CameraEngine(context: Context) {
         val expRange = (streamChars ?: c).get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val metered = lastIso.toDouble() * lastExposure
         val iso = controls.iso
-        val exp = controls.exposureNs
+        val exp = controls.exposureNs ?: lockedShutter()
         return when {
             iso != null && exp != null -> iso to exp
             exp != null && profile.solveExposurePairs -> {
                 val want = (metered / exp).toInt()
+                // With the shutter locked, light beyond the lowest ISO means the clip will clip: warn.
+                _ndWarning.value = lockedShutter() != null && isoRange != null && want < isoRange.lower * 0.75f
                 (isoRange?.let { want.coerceIn(it.lower, it.upper) } ?: want) to exp
             }
             iso != null && profile.solveExposurePairs -> {
@@ -350,6 +483,7 @@ class CameraEngine(context: Context) {
         b.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED)
         b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         if (zoom != 1f) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+        videoSpec?.let { vs -> applyVideo(b, c, vs) }
 
         // --- processing: off unless enabled for this lens ---
         b.set(CaptureRequest.NOISE_REDUCTION_MODE, pick(c, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, nrModes(processing.noise)))
@@ -386,7 +520,8 @@ class CameraEngine(context: Context) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
             b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, if (still) exp else maxOf(exp, 33_333_333L))
+            val frame = videoSpec?.let { 1_000_000_000L / it.fps }
+            b.set(CaptureRequest.SENSOR_FRAME_DURATION, frame?.let { maxOf(it, exp) } ?: if (still) exp else maxOf(exp, 33_333_333L))
         } else {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, r?.evSteps(controls) ?: 0)
@@ -541,6 +676,10 @@ class CameraEngine(context: Context) {
         }
 
     private fun closeInternal() {
+        recorder?.let { r -> runCatching { r.stop() }; r.release() }
+        recorder = null; _recording.value = false
+        runCatching { recSurface?.release() }
+        recSurface = null
         runCatching { session?.close() }
         runCatching { device?.close() }
         runCatching { jpegReader?.close() }

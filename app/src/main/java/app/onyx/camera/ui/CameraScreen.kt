@@ -97,6 +97,8 @@ fun CameraScreen(
     val lens = ui.lens
     val proc = lens?.let { s.processingFor(it.key) }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val frameRatio by animateFloatAsState(if (ui.mode.isVideo) 9f / 16f else 3f / 4f, Motion.gentle(), label = "frame")
+    val logMonitor = remember { app.onyx.camera.editor.EditParams(curves = mapOf(app.onyx.camera.editor.CurveChannel.RGB to app.onyx.camera.camera.OnyxLog.monitorCurve())) }
 
     // Controls spring into place: top bar drops in, bottom controls rise, slightly staggered.
     val topIn = remember { Animatable(0f) }
@@ -144,19 +146,22 @@ fun CameraScreen(
         // ---- viewfinder + floating controls ----
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Viewfinder(
-                modifier = Modifier.fillMaxWidth().aspectRatio(3f / 4f),
+                // The frame reshapes to 16:9 for video.
+                modifier = Modifier.fillMaxWidth().aspectRatio(frameRatio),
                 grid = s.grid,
                 focus = ui.focus,
                 captureKey = ui.captureCount,
                 switchKey = lens?.key,
                 zoomHint = lens?.multiplier ?: 1f,
-                look = ui.mode.look,
+                // Onyx Log is viewed back in normal contrast; otherwise the mode's own look.
+                look = if (ui.logActive) logMonitor else ui.mode.look,
                 lookCube = ui.lookCube,
                 onTexture = vm::onTexture,
                 onTap = vm::tapFocus,
                 onLongPress = vm::clearFocus,
             ) {
                 ReadoutChip(ui, readout, Modifier.align(Alignment.TopEnd).padding(12.dp))
+                if (ui.mode.isVideo) CineHud(ui, ui.mode.videoSpec)
             }
 
             Column(
@@ -182,6 +187,12 @@ fun CameraScreen(
                         .fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg, c.bg), startY = 0f, endY = 40f)),
                 ) {
+                    // Cine: set two focus points, then pull between them.
+                    AnimatedVisibility(
+                        visible = ui.mode.base == app.onyx.camera.data.Base.CINE && !ui.editingStrip,
+                        enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade()),
+                        exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
+                    ) { RackFocusRow(vm, ui) }
                     // Each mode brings its own controls; Photo brings none.
                     val noise = ui.mode.noise ?: proc?.noise ?: Level.OFF
                     val sharpen = ui.mode.sharpen ?: proc?.sharpen ?: Level.OFF
@@ -226,7 +237,7 @@ fun CameraScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Thumbnail(ui.thumb, onOpenPhoto)
-            ShutterButton(busy = ui.busy, accentRing = ui.manual, onClick = vm::shutter)
+            ShutterButton(busy = ui.busy, accentRing = ui.manual, onClick = vm::shutter, video = ui.mode.isVideo, recording = ui.recording)
             val spin by animateFloatAsState(if (ui.front) 180f else 0f, Motion.bouncy(), label = "flip")
             Box(
                 Modifier
@@ -588,5 +599,22 @@ private fun MessageToast(message: String?, onDismiss: () -> Unit, modifier: Modi
                 .background(c.surface)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         )
+    }
+}
+
+/** Rack focus: mark A and B with the focus dial, then glide between them. */
+@Composable
+private fun RackFocusRow(vm: CameraViewModel, ui: UiState) {
+    fun label(d: Float?) = d?.let { ControlRanges.formatFocus(it) } ?: "Set"
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Pill("A · ${label(ui.rackA)}", filled = false, onClick = vm::setRackA)
+        Pill("B · ${label(ui.rackB)}", filled = false, onClick = vm::setRackB)
+        Spacer(Modifier.weight(1f))
+        val ready = ui.rackA != null && ui.rackB != null && !ui.pulling
+        Pill(if (ui.pulling) "Pulling…" else "Pull focus", filled = ready) { vm.pullFocus() }
     }
 }

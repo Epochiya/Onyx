@@ -13,6 +13,10 @@ import app.onyx.camera.camera.Lens
 import app.onyx.camera.camera.ManualControls
 import app.onyx.camera.camera.PhoneProfile
 import app.onyx.camera.camera.Saver
+import app.onyx.camera.camera.Clip
+import app.onyx.camera.camera.ClipStore
+import app.onyx.camera.camera.GyroLogger
+import app.onyx.camera.camera.HeatWatch
 import app.onyx.camera.data.AppSettings
 import app.onyx.camera.data.Base
 import app.onyx.camera.data.BuiltInModes
@@ -63,6 +67,19 @@ data class UiState(
     val editingStrip: Boolean = false,
     /** LUT for the current mode's look, ready for the live viewfinder. */
     val lookCube: GpuCube? = null,
+    // ---- video ----
+    val recording: Boolean = false,
+    val recStartMs: Long = 0L,
+    val clipName: String? = null,
+    /** Audio level 0..1, smoothed, for the meters. */
+    val level: Float = 0f,
+    val heatMinutes: Int? = null,
+    val ndWarning: Boolean = false,
+    /** The camera accepted Onyx Log: the viewfinder converts it back for monitoring. */
+    val logActive: Boolean = false,
+    val rackA: Float? = null,
+    val rackB: Float? = null,
+    val pulling: Boolean = false,
 ) {
     val backLenses get() = lenses.filter { !it.front }
     val lens: Lens? get() = if (front) lenses.firstOrNull { it.front } else backLenses.getOrNull(backIndex)
@@ -150,7 +167,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onResume() { resumed = true; sync() }
-    fun onPause() { resumed = false; sync() }
+    fun onPause() {
+        resumed = false
+        // Finish a clip properly before the camera closes.
+        if (_ui.value.recording) viewModelScope.launch { stopRecording(); sync() } else sync()
+    }
 
     override fun onCleared() = engine.release()
 
@@ -170,7 +191,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val mode = state.mode
                 val format = mode.format ?: s.format
-                val key = "${lens.key}|${lens.cameraId}|$format"
+                val video = if (mode.isVideo) mode.videoSpec else null
+                val key = "${lens.key}|${lens.cameraId}|$format|$video"
                 // A mode can override each lens's noise reduction and sharpening.
                 val proc = s.processingFor(lens.key).let { p ->
                     p.copy(noise = mode.noise ?: p.noise, sharpen = mode.sharpen ?: p.sharpen)
@@ -185,9 +207,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 try {
                     if (key != startedKey) {
-                        engine.start(lens, tex, format, proc, ctl, manual, night)
+                        engine.start(lens, tex, format, proc, ctl, manual, night, video)
                         startedKey = key
-                        _ui.update { it.copy(ranges = engine.ranges(), rawActive = engine.rawActive) }
+                        _ui.update { it.copy(ranges = engine.ranges(), rawActive = engine.rawActive, logActive = video != null && engine.logActive) }
                     } else {
                         engine.update(proc, ctl, manual, night)
                     }
@@ -201,6 +223,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectLens(i: Int) {
         val st = _ui.value
+        if (busyRecording()) return
         if (!st.front && i == st.backIndex) return
         _ui.update { it.copy(backIndex = i, front = false, focus = null, controls = it.controls.copy(focusDiopters = null)) }
         rememberLens()
@@ -208,7 +231,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun flip() {
-        if (!_ui.value.hasFront) return
+        if (!_ui.value.hasFront || busyRecording()) return
         _ui.update { it.copy(front = !it.front, focus = null, controls = it.controls.copy(focusDiopters = null)) }
         rememberLens()
         sync()
@@ -222,7 +245,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- modes ----------
 
     fun setMode(m: ShootMode) {
-        if (m.id == _ui.value.mode.id) return
+        if (m.id == _ui.value.mode.id || busyRecording()) return
         _ui.update { st ->
             // A mode can open on its own lens.
             val idx = m.lens?.let { k -> st.backLenses.indexOfFirst { it.key == k } }?.takeIf { it >= 0 }
@@ -374,6 +397,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun shutter() {
+        if (_ui.value.mode.isVideo) { toggleRecording(); return }
         if (_ui.value.busy || startedKey == null) return
         val look = _ui.value.mode.look
         _ui.update { it.copy(busy = true, captureCount = it.captureCount + 1) }
@@ -395,6 +419,112 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _ui.update { it.copy(busy = false) }
             }
+        }
+    }
+
+    // ---------------- video ----------------
+
+    /** Set by the activity once the microphone permission is known. */
+    @Volatile var micGranted = false
+
+    private val gyro = GyroLogger(app)
+    private val heat = HeatWatch(app)
+    private var clip: Clip? = null
+    private var meterJob: kotlinx.coroutines.Job? = null
+
+    /** Lens and mode can't change mid-clip. */
+    private fun busyRecording(): Boolean {
+        if (_ui.value.recording) toast("Stop recording first")
+        return _ui.value.recording
+    }
+
+    fun toggleRecording() {
+        if (_ui.value.busy || startedKey == null) return
+        viewModelScope.launch { if (_ui.value.recording) stopRecording() else startRecording() }
+    }
+
+    private suspend fun startRecording() {
+        val spec = _ui.value.mode.videoSpec
+        _ui.update { it.copy(busy = true) }
+        try {
+            val counter = (settings.value?.clipCounter ?: 0) + 1
+            val name = ClipStore.name(counter)
+            val c = withContext(Dispatchers.IO) { ClipStore.create(getApplication(), name) }
+            clip = c
+            camLock.withLock { engine.startRecording(c.pfd.fileDescriptor, deviceOrientation, audio = micGranted) }
+            repo.update { it.copy(clipCounter = counter) }
+            if (spec.gyro && gyro.available) gyro.start()
+            heat.reset()
+            _ui.update { it.copy(recording = true, recStartMs = System.currentTimeMillis(), clipName = name, captureCount = it.captureCount + 1) }
+            meterJob = viewModelScope.launch {
+                var tick = 0
+                while (true) {
+                    // Meters ease toward the loudest recent level; heat is sampled every few seconds.
+                    val a = engine.amplitude() / 32767f
+                    _ui.update { it.copy(level = maxOf(a, it.level * 0.82f), ndWarning = engine.ndWarning.value) }
+                    if (tick++ % 100 == 0) heat.minutesLeft()?.let { m -> _ui.update { it.copy(heatMinutes = m) } }
+                    kotlinx.coroutines.delay(50)
+                }
+            }
+        } catch (e: Exception) {
+            clip?.let { c -> withContext(Dispatchers.IO) { ClipStore.finish(getApplication(), c, keep = false) } }
+            clip = null
+            _ui.update { it.copy(message = "Couldn't record: ${e.message ?: e.javaClass.simpleName}") }
+        } finally {
+            _ui.update { it.copy(busy = false) }
+        }
+    }
+
+    private suspend fun stopRecording() {
+        val c = clip ?: return
+        clip = null
+        meterJob?.cancel()
+        val ok = camLock.withLock { engine.stopRecording() }
+        val gyroSaved = if (_ui.value.mode.videoSpec.gyro) withContext(Dispatchers.IO) { gyro.stop(c.name) } else false
+        withContext(Dispatchers.IO) { ClipStore.finish(getApplication(), c, keep = ok) }
+        val thumb = if (ok) withContext(Dispatchers.IO) { ClipStore.thumbnail(getApplication(), c.uri) } else null
+        _ui.update {
+            it.copy(
+                recording = false, level = 0f, heatMinutes = null,
+                thumb = thumb ?: it.thumb, lastUri = if (ok) c.uri else it.lastUri,
+                message = when {
+                    !ok -> "Clip too short, not saved"
+                    gyroSaved -> "Saved ${c.name} · gyro data in Download/Onyx"
+                    else -> "Saved ${c.name}"
+                },
+            )
+        }
+    }
+
+    // ---- rack focus: set two focus points, then glide between them ----
+
+    private fun currentFocus() = _ui.value.controls.focusDiopters ?: readout.value.focusDiopters ?: 0f
+
+    fun setRackA() = _ui.update { it.copy(rackA = currentFocus()) }
+    fun setRackB() = _ui.update { it.copy(rackB = currentFocus()) }
+
+    /** Pulls focus from A to B (or back) over [seconds], easing in and out like a follow-focus. */
+    fun pullFocus(seconds: Float = 2f) {
+        val st = _ui.value
+        val a = st.rackA ?: return
+        val b = st.rackB ?: return
+        if (st.pulling) return
+        val here = currentFocus()
+        // Go to whichever point we're further from.
+        val (from, to) = if (kotlin.math.abs(here - a) <= kotlin.math.abs(here - b)) a to b else b to a
+        _ui.update { it.copy(pulling = true, focus = null) }
+        viewModelScope.launch {
+            val start = System.nanoTime()
+            val dur = (seconds * 1e9).toLong()
+            while (true) {
+                val t = ((System.nanoTime() - start).toFloat() / dur).coerceIn(0f, 1f)
+                val e = androidx.compose.animation.core.FastOutSlowInEasing.transform(t)
+                _ui.update { it.copy(controls = it.controls.copy(focusDiopters = from + (to - from) * e)) }
+                sync()
+                if (t >= 1f) break
+                kotlinx.coroutines.delay(33)
+            }
+            _ui.update { it.copy(pulling = false) }
         }
     }
 

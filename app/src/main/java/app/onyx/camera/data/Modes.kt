@@ -9,6 +9,54 @@ enum class Base(val label: String) {
     AUTO("Auto"), // point and shoot: the camera decides everything
     MANUAL("Manual"), // ISO, shutter, WB and focus dials
     NIGHT("Night"), // automatic, but allowed long exposures for low light
+    VIDEO("Video"), // automatic video
+    CINE("Cine"), // manual video: shutter angle, fixed frame rate, rack focus
+    ;
+
+    val isVideo get() = this == VIDEO || this == CINE
+}
+
+enum class VideoRes(val label: String, val width: Int, val height: Int) {
+    UHD("4K", 3840, 2160), FHD("1080p", 1920, 1080),
+}
+
+/** How a video mode records. */
+data class VideoSpec(
+    val res: VideoRes = VideoRes.UHD,
+    val fps: Int = 30,
+    val hevc: Boolean = true,
+    /** Onyx Log: a flat curve for grading; the viewfinder shows it back in normal contrast. */
+    val log: Boolean = false,
+    /** Lock the shutter to half the frame time (the film look); ISO follows the light. */
+    val shutter180: Boolean = false,
+    val guides239: Boolean = false,
+    /** Save gyro data beside each clip for stabilising in Gyroflow. */
+    val gyro: Boolean = true,
+) {
+    /** Bits per second: generous, as this is the camera's master file. */
+    val bitrate get() = when (res) {
+        VideoRes.UHD -> if (hevc) 80_000_000 else 100_000_000
+        VideoRes.FHD -> if (hevc) 25_000_000 else 35_000_000
+    } * (if (fps > 30) 2 else 1)
+
+    val summary get() = "${res.label} · $fps fps · ${if (hevc) "HEVC" else "H.264"}" + (if (log) " · Log" else "") + (if (shutter180) " · 180°" else "")
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("res", res.name); put("fps", fps); put("hevc", hevc); put("log", log)
+        put("s180", shutter180); put("g239", guides239); put("gyro", gyro)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject) = VideoSpec(
+            res = VideoRes.entries.firstOrNull { it.name == o.optString("res") } ?: VideoRes.UHD,
+            fps = o.optInt("fps", 30),
+            hevc = o.optBoolean("hevc", true),
+            log = o.optBoolean("log", false),
+            shutter180 = o.optBoolean("s180", false),
+            guides239 = o.optBoolean("g239", false),
+            gyro = o.optBoolean("gyro", true),
+        )
+    }
 }
 
 /** Controls that can sit on the strip above the mode row. */
@@ -43,8 +91,14 @@ data class ShootMode(
     val strip: List<StripItem> = emptyList(),
     /** Lens key to open on, or null to stay on the current lens. */
     val lens: String? = null,
+    /** Set for video modes. */
+    val video: VideoSpec? = null,
 ) {
-    val manual get() = base == Base.MANUAL
+    /** Manual dials apply in Manual and Cine. */
+    val manual get() = base == Base.MANUAL || base == Base.CINE
+    val isVideo get() = base.isVideo
+    /** The recording settings, with defaults for a video mode that has none saved. */
+    val videoSpec get() = video ?: VideoSpec()
     val label get() = name.uppercase()
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -56,6 +110,7 @@ data class ShootMode(
         sharpen?.let { put("sharpen", it.name) }
         put("strip", JSONArray(strip.map { it.name }))
         lens?.let { put("lens", it) }
+        video?.let { put("video", it.toJson()) }
     }
 
     companion object {
@@ -72,6 +127,7 @@ data class ShootMode(
             strip = o.optJSONArray("strip")?.let { a -> List(a.length()) { a.getString(it) } }
                 ?.mapNotNull { n -> StripItem.entries.firstOrNull { it.name == n } }.orEmpty(),
             lens = o.optString("lens").ifEmpty { null },
+            video = o.optJSONObject("video")?.let { VideoSpec.fromJson(it) },
         )
 
         fun listToJson(list: List<ShootMode>) = JSONArray(list.map { it.toJson() }).toString()
@@ -102,6 +158,18 @@ object BuiltInModes {
         strip = listOf(StripItem.EV),
     )
 
+    val VIDEO = ShootMode("video", "Video", true, Base.VIDEO, video = VideoSpec(), strip = listOf(StripItem.EV))
+    val CINE = ShootMode(
+        "cine", "Cine", true, Base.CINE,
+        video = VideoSpec(fps = 24, shutter180 = true, guides239 = true),
+        strip = listOf(StripItem.WB, StripItem.FOCUS, StripItem.ADVANCED),
+    )
+    val CINE_LOG = ShootMode(
+        "cine_log", "Cine Log", true, Base.CINE,
+        video = VideoSpec(fps = 24, log = true, shutter180 = true, guides239 = true),
+        strip = listOf(StripItem.WB, StripItem.FOCUS, StripItem.ADVANCED),
+    )
+
     /** Order in the carousel. Photo sits in the middle by default. */
-    val all = listOf(NIGHT, NIGHT_RAW, PHOTO, PRO, STREET_BW)
+    val all = listOf(NIGHT, NIGHT_RAW, PHOTO, PRO, VIDEO, CINE, CINE_LOG, STREET_BW)
 }

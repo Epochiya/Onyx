@@ -109,17 +109,38 @@ fun ModeBuilder(vm: CameraViewModel, start: ShootMode, lenses: List<Lens>, exist
         }
 
         BuilderCard("EXPOSURE", 1) {
-            Segmented(Base.entries.map { it.label }, m.base.ordinal, onSelect = { m = m.copy(base = Base.entries[it]) })
+            Segmented(Base.entries.map { it.label }, m.base.ordinal, onSelect = {
+                val b = Base.entries[it]
+                m = m.copy(base = b, video = if (b.isVideo) m.video ?: app.onyx.camera.data.VideoSpec() else null)
+            })
             Hint(
                 when (m.base) {
                     Base.AUTO -> "The camera sets everything. Point and shoot."
                     Base.MANUAL -> "ISO, shutter, white balance and focus dials."
                     Base.NIGHT -> "Automatic, but allowed long shutter speeds for low light. Hold still."
+                    Base.VIDEO -> "Automatic video."
+                    Base.CINE -> "Manual video: fixed frame rate, shutter angle, rack focus."
                 },
             )
         }
 
-        BuilderCard("SAVES AS", 2) {
+        if (m.base.isVideo) BuilderCard("RECORDING", 2) {
+            val v = m.videoSpec
+            fun set(nv: app.onyx.camera.data.VideoSpec) { m = m.copy(video = nv) }
+            Segmented(app.onyx.camera.data.VideoRes.entries.map { it.label }, v.res.ordinal, height = 34.dp, onSelect = { set(v.copy(res = app.onyx.camera.data.VideoRes.entries[it])) })
+            val rates = listOf(24, 25, 30, 60)
+            Segmented(rates.map { "$it fps" }, rates.indexOf(v.fps).coerceAtLeast(0), height = 34.dp, onSelect = { set(v.copy(fps = rates[it])) })
+            Segmented(listOf("HEVC", "H.264"), if (v.hevc) 0 else 1, height = 34.dp, onSelect = { set(v.copy(hevc = it == 0)) })
+            ChipRow {
+                Chip("Onyx Log", v.log) { set(v.copy(log = !v.log)) }
+                Chip("180° shutter", v.shutter180, enabled = m.base == Base.CINE) { set(v.copy(shutter180 = !v.shutter180)) }
+                Chip("2.39:1 guides", v.guides239) { set(v.copy(guides239 = !v.guides239)) }
+                Chip("Gyro data", v.gyro) { set(v.copy(gyro = !v.gyro)) }
+            }
+            Hint("Log records flat for grading and shows normal contrast in the viewfinder. 180° locks the shutter to half the frame time; ISO follows the light. Gyro data is saved beside each clip for Gyroflow.")
+        }
+
+        if (!m.base.isVideo) BuilderCard("SAVES AS", 2) {
             val options = listOf<PhotoFormat?>(null) + PhotoFormat.entries
             Segmented(
                 options.map { it?.badge?.replace(" + ", "+") ?: "Default" },

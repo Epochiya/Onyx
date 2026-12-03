@@ -66,6 +66,8 @@ data class AppSettings(
     val customModes: List<ShootMode> = emptyList(),
     /** Your strip layout for built-in modes, by mode id. */
     val stripLayouts: Map<String, List<StripItem>> = emptyMap(),
+    /** Last clip number used, for A001_C001-style names. */
+    val clipCounter: Int = 0,
 ) {
     fun processingFor(lensKey: String) = processing[lensKey] ?: Processing()
 
@@ -94,6 +96,7 @@ class SettingsRepository(private val context: Context) {
         val onboarded = booleanPreferencesKey("onboarded")
         val customModes = stringPreferencesKey("custom_modes")
         val stripLayouts = stringPreferencesKey("strip_layouts")
+        val clipCounter = androidx.datastore.preferences.core.intPreferencesKey("clip_counter")
     }
 
     val settings: Flow<AppSettings> = context.store.data.map { it.toSettings() }
@@ -112,6 +115,7 @@ class SettingsRepository(private val context: Context) {
         onboarded = this[K.onboarded] ?: false,
         customModes = ShootMode.listFromJson(this[K.customModes]),
         stripLayouts = decodeLayouts(this[K.stripLayouts]),
+        clipCounter = this[K.clipCounter] ?: 0,
     )
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
@@ -130,6 +134,7 @@ class SettingsRepository(private val context: Context) {
             p[K.onboarded] = n.onboarded
             p[K.customModes] = ShootMode.listToJson(n.customModes)
             p[K.stripLayouts] = n.stripLayouts.entries.joinToString(";") { (k, v) -> k + "=" + v.joinToString(",") { it.name } }
+            p[K.clipCounter] = n.clipCounter
         }
     }
 

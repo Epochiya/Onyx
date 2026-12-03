@@ -56,3 +56,28 @@ class ModesTest {
         assertEquals(BuiltInModes.PHOTO, AppSettings().mode("missing"))
     }
 }
+
+@RunWith(AndroidJUnit4::class)
+class VideoModesTest {
+
+    @Test
+    fun videoSettingsSurviveSaving() {
+        val m = app.onyx.camera.data.BuiltInModes.CINE_LOG.copy(id = "c2", builtIn = false)
+        val back = ShootMode.listFromJson(ShootMode.listToJson(listOf(m))).single()
+        assertEquals(m.video, back.video)
+        assertTrue(back.isVideo && back.manual)
+    }
+
+    @Test
+    fun cineLocksTheShutterAndUsesLog() {
+        val spec = app.onyx.camera.data.BuiltInModes.CINE_LOG.videoSpec
+        assertTrue(spec.shutter180 && spec.log && spec.fps == 24)
+        assertTrue(spec.bitrate >= 50_000_000)
+    }
+
+    @Test
+    fun clipNamesCountUp() {
+        assertEquals("A001_C001", app.onyx.camera.camera.ClipStore.name(1))
+        assertEquals("A001_C014", app.onyx.camera.camera.ClipStore.name(14))
+    }
+}

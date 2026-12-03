@@ -88,6 +88,17 @@ class MainActivity : ComponentActivity() {
                 }
                 val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
                 val ask = { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+                // The microphone is asked for the first time a video mode opens; video still records without it.
+                val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.micGranted = it }
+                val ui0 by vm.ui.collectAsStateWithLifecycle()
+                var micAsked by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(ui0.mode.isVideo, granted) {
+                    vm.micGranted = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    if (ui0.mode.isVideo && granted && !vm.micGranted && !micAsked) {
+                        micAsked = true
+                        micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
                 // The launch sequence plays once, on first launch; decided when settings load.
                 var intro by rememberSaveable { mutableStateOf<Boolean?>(null) }
                 LaunchedEffect(settings != null) {
@@ -169,6 +180,13 @@ class MainActivity : ComponentActivity() {
 
     private fun openLastPhoto() {
         val uri = vm.ui.value.lastUri
+        // Clips open in the system player; the editor is for photos.
+        if (uri != null && contentResolver.getType(uri)?.startsWith("video") == true) {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             // No photo yet: the editor opens on "Choose a photo".
             if (uri != null) editor.open(uri)
