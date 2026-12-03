@@ -91,6 +91,8 @@ class CameraEngine(context: Context) {
     private var processing = Processing()
     private var controls = ManualControls()
     private var manual = false
+    /** Night modes let auto exposure use long shutter speeds. */
+    private var night = false
     private var ranges: ControlRanges? = null
     private var focusPoint: Pair<Float, Float>? = null
 
@@ -115,8 +117,10 @@ class CameraEngine(context: Context) {
         processing: Processing,
         controls: ManualControls,
         manual: Boolean,
+        night: Boolean = false,
     ) = withContext(dispatcher) {
         closeInternal()
+        this@CameraEngine.night = night
         this@CameraEngine.lens = lens
         this@CameraEngine.format = format
         this@CameraEngine.processing = processing
@@ -184,7 +188,8 @@ class CameraEngine(context: Context) {
 
     suspend fun stop() = withContext(dispatcher) { closeInternal() }
 
-    suspend fun update(processing: Processing, controls: ManualControls, manual: Boolean) = withContext(dispatcher) {
+    suspend fun update(processing: Processing, controls: ManualControls, manual: Boolean, night: Boolean = false) = withContext(dispatcher) {
+        this@CameraEngine.night = night
         this@CameraEngine.processing = processing
         this@CameraEngine.controls = controls
         this@CameraEngine.manual = manual
@@ -385,6 +390,12 @@ class CameraEngine(context: Context) {
         } else {
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
             b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, r?.evSteps(controls) ?: 0)
+            if (night) {
+                // The slowest frame-rate range lets auto exposure pick long shutters instead of high ISO.
+                c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    ?.minWithOrNull(compareBy({ it.lower }, { it.upper }))
+                    ?.let { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+            }
         }
 
         // --- white balance ---

@@ -47,9 +47,7 @@ data class EditorState(
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     private val saver = Saver(app)
-    private val editsDir = File(app.filesDir, "edits").apply { mkdirs() }
-    private val lutDir = File(app.filesDir, "luts").apply { mkdirs() }
-    private val presetsFile = File(app.filesDir, "presets.json")
+    private val lutDir = Library.lutDir(app)
     private val _state = MutableStateFlow(EditorState())
     val state: StateFlow<EditorState> = _state.asStateFlow()
 
@@ -124,7 +122,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         persistJob?.cancel()
         persistJob = viewModelScope.launch(Dispatchers.IO) {
             delay(400)
-            runCatching { recipeFile(uri).writeText(p.toJson().toString()) }
+            Library.writeRecipe(getApplication(), uri, p)
         }
     }
 
@@ -145,20 +143,9 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { writePresets(list) }
     }
 
-    private fun loadPresets(): List<Preset> = runCatching {
-        if (!presetsFile.exists()) return emptyList()
-        val a = JSONArray(presetsFile.readText())
-        List(a.length()) { i ->
-            val o = a.getJSONObject(i)
-            Preset(o.getString("name"), EditParams.fromJson(o.getJSONObject("params")))
-        }
-    }.getOrDefault(emptyList())
+    private fun loadPresets() = Library.readPresets(getApplication())
 
-    private fun writePresets(list: List<Preset>) {
-        val a = JSONArray()
-        list.forEach { a.put(JSONObject().put("name", it.name).put("params", it.params.toJson())) }
-        runCatching { presetsFile.writeText(a.toString()) }
-    }
+    private fun writePresets(list: List<Preset>) = Library.writePresets(getApplication(), list)
 
     // ---------- LUTs ----------
 
@@ -195,8 +182,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.params.lut == name) commit(_state.value.params.copy(lut = null))
     }
 
-    private fun listLuts() = lutDir.listFiles { f -> f.extension.equals("cube", true) }
-        ?.map { it.nameWithoutExtension }?.sorted().orEmpty()
+    private fun listLuts() = Library.listLuts(getApplication())
 
     /** Loads the LUT an edit uses, once, in the background. */
     private fun ensureCube(p: EditParams) {
@@ -209,9 +195,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun loadCube(name: String): GpuCube? = runCatching {
-        GpuCube.from(CubeLut.parse(name, File(lutDir, "$name.cube").readText()))
-    }.getOrNull()
+    private fun loadCube(name: String): GpuCube? = Library.loadCube(getApplication(), name)
 
     // ---------- export ----------
 
@@ -259,14 +243,5 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun recipeFile(uri: Uri): File {
-        val hash = MessageDigest.getInstance("SHA-1").digest(uri.toString().toByteArray())
-            .joinToString("") { "%02x".format(it) }
-        return File(editsDir, "$hash.json")
-    }
-
-    private fun loadRecipe(uri: Uri): EditParams? = runCatching {
-        val f = recipeFile(uri)
-        if (f.exists()) EditParams.fromJson(JSONObject(f.readText())) else null
-    }.getOrNull()
+    private fun loadRecipe(uri: Uri): EditParams? = Library.readRecipe(getApplication(), uri)
 }

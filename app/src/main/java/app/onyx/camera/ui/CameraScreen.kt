@@ -4,6 +4,14 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.remember
@@ -59,7 +67,8 @@ import app.onyx.camera.camera.ControlKind
 import app.onyx.camera.camera.ControlRanges
 import app.onyx.camera.camera.Readout
 import app.onyx.camera.data.AppSettings
-import app.onyx.camera.data.CaptureMode
+import app.onyx.camera.data.ShootMode
+import app.onyx.camera.data.StripItem
 import app.onyx.camera.data.Level
 import app.onyx.camera.ui.components.Badge
 import app.onyx.camera.ui.components.Dial
@@ -141,6 +150,8 @@ fun CameraScreen(
                 captureKey = ui.captureCount,
                 switchKey = lens?.key,
                 zoomHint = lens?.multiplier ?: 1f,
+                look = ui.mode.look,
+                lookCube = ui.lookCube,
                 onTexture = vm::onTexture,
                 onTap = vm::tapFocus,
                 onLongPress = vm::clearFocus,
@@ -160,7 +171,7 @@ fun CameraScreen(
                     Spacer(Modifier.height(10.dp))
                 }
                 AnimatedVisibility(
-                    visible = ui.sheetOpen && ui.mode == CaptureMode.PRO,
+                    visible = ui.sheetOpen && !ui.editingStrip,
                     enter = slideInVertically(Motion.sheet) { it } + fadeIn(Motion.fade()),
                     exit = slideOutVertically(Motion.sheet) { it } + fadeOut(Motion.fade()),
                 ) {
@@ -171,15 +182,33 @@ fun CameraScreen(
                         .fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg, c.bg), startY = 0f, endY = 40f)),
                 ) {
-                    // PHOTO is point-and-shoot; the manual strip belongs to PRO.
+                    // Each mode brings its own controls; Photo brings none.
+                    val noise = ui.mode.noise ?: proc?.noise ?: Level.OFF
+                    val sharpen = ui.mode.sharpen ?: proc?.sharpen ?: Level.OFF
                     AnimatedVisibility(
-                        visible = ui.mode == CaptureMode.PRO,
+                        visible = ui.mode.strip.isNotEmpty() || ui.editingStrip,
                         enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade()),
                         exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
                     ) {
-                        QuickStrip(vm, ui, proc?.noise ?: Level.OFF, proc?.sharpen ?: Level.OFF)
+                        AnimatedContent(
+                            targetState = ui.editingStrip,
+                            transitionSpec = { fadeIn(Motion.fade(200)) togetherWith fadeOut(Motion.fade(120)) },
+                            label = "strip",
+                        ) { editing ->
+                            if (editing) StripEditor(vm, ui) else ControlStrip(vm, ui, readout, noise, sharpen)
+                        }
                     }
-                    ModeRow(CaptureMode.entries.map { it.label }, ui.mode.ordinal, vm::setMode)
+                    val modes = s.modes
+                    var menuFor by remember { mutableStateOf<ShootMode?>(null) }
+                    Box {
+                        ModeRow(
+                            modes.map { it.label } + "+ MODE",
+                            modes.indexOfFirst { it.id == ui.mode.id }.coerceAtLeast(0),
+                            onSelect = { i -> if (i == modes.size) vm.newMode() else vm.setMode(modes[i]) },
+                            onLongPress = { i -> modes.getOrNull(i)?.let { menuFor = it } },
+                        )
+                        ModeMenu(menuFor, onDismiss = { menuFor = null }, vm = vm)
+                    }
                 }
             }
 
@@ -197,7 +226,7 @@ fun CameraScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Thumbnail(ui.thumb, onOpenPhoto)
-            ShutterButton(busy = ui.busy, accentRing = ui.mode == CaptureMode.PRO, onClick = vm::shutter)
+            ShutterButton(busy = ui.busy, accentRing = ui.manual, onClick = vm::shutter)
             val spin by animateFloatAsState(if (ui.front) 180f else 0f, Motion.bouncy(), label = "flip")
             Box(
                 Modifier
@@ -218,7 +247,7 @@ fun CameraScreen(
 
 @Composable
 private fun ReadoutChip(ui: UiState, r: Readout, modifier: Modifier) {
-    val pro = ui.mode == CaptureMode.PRO
+    val pro = ui.manual
     val iso = (if (pro) ui.controls.iso else null) ?: r.iso
     val exp = (if (pro) ui.controls.exposureNs else null) ?: r.exposureNs
     val wb = if (pro) ui.controls.kelvin?.let { "${it}K" } ?: "AWB" else "AWB"
@@ -245,12 +274,50 @@ private fun ReadoutChip(ui: UiState, r: Readout, modifier: Modifier) {
     )
 }
 
+/** Text on a strip button for each control. */
+private fun stripLabel(item: StripItem, ui: UiState, readout: Readout, noise: Level, sharpen: Level): String {
+    val r = ui.ranges
+    fun manualOr(kind: ControlKind, auto: String) =
+        if (r != null && !ui.controls.isAuto(kind)) r.label(kind, r.indexOf(kind, ui.controls, readout)) else auto
+    return when (item) {
+        StripItem.NR -> "NR ${noise.label}"
+        StripItem.SHARP -> "Sharp ${sharpen.label}"
+        StripItem.EV -> "EV " + (r?.let { ControlRanges.formatEv(it.evSteps(ui.controls) * it.evStep) } ?: "0.0")
+        StripItem.ISO -> "ISO " + manualOr(ControlKind.ISO, "A")
+        StripItem.SHUTTER -> manualOr(ControlKind.SHUTTER, "Shutter A")
+        StripItem.WB -> manualOr(ControlKind.WB, "AWB")
+        StripItem.FOCUS -> manualOr(ControlKind.FOCUS, "AF")
+        StripItem.ADVANCED -> if (ui.sheetOpen) "Close" else "Advanced"
+    }
+}
+
+private fun stripAction(item: StripItem, vm: CameraViewModel) {
+    when (item) {
+        StripItem.NR -> vm.cycleNoise()
+        StripItem.SHARP -> vm.cycleSharpen()
+        StripItem.EV -> vm.openControl(ControlKind.EV)
+        StripItem.ISO -> vm.openControl(ControlKind.ISO)
+        StripItem.SHUTTER -> vm.openControl(ControlKind.SHUTTER)
+        StripItem.WB -> vm.openControl(ControlKind.WB)
+        StripItem.FOCUS -> vm.openControl(ControlKind.FOCUS)
+        StripItem.ADVANCED -> vm.toggleSheet()
+    }
+}
+
+/** The mode's controls. Long-press anywhere on the strip to rearrange it. */
 @Composable
-private fun QuickStrip(vm: CameraViewModel, ui: UiState, noise: Level, sharpen: Level) {
-    val ev = ui.ranges?.let { r -> ControlRanges.formatEv(r.evSteps(ui.controls) * r.evStep) } ?: "0.0"
+private fun ControlStrip(vm: CameraViewModel, ui: UiState, readout: Readout, noise: Level, sharpen: Level) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val items = ui.mode.strip
     Row(
         Modifier
             .fillMaxWidth()
+            .pointerInput(Unit) {
+                detectTapGestures(onLongPress = {
+                    view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    vm.editStrip(true)
+                })
+            }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -260,11 +327,137 @@ private fun QuickStrip(vm: CameraViewModel, ui: UiState, noise: Level, sharpen: 
             Modifier.weight(1f).horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Pill("NR ${noise.label}", filled = false, onClick = vm::cycleNoise)
-            Pill("Sharp ${sharpen.label}", onClick = vm::cycleSharpen)
-            Pill("EV $ev") { vm.openControl(ControlKind.EV) }
+            items.filter { it != StripItem.ADVANCED }.forEach { item ->
+                Pill(stripLabel(item, ui, readout, noise, sharpen)) { stripAction(item, vm) }
+            }
         }
-        Pill(if (ui.sheetOpen) "Close" else "Advanced", filled = !ui.sheetOpen, icon = Icons.Outlined.Tune, onClick = vm::toggleSheet)
+        if (StripItem.ADVANCED in items) {
+            Pill(stripLabel(StripItem.ADVANCED, ui, readout, noise, sharpen), filled = !ui.sheetOpen, icon = Icons.Outlined.Tune, onClick = vm::toggleSheet)
+        }
+    }
+}
+
+/**
+ * Layout edit: controls wiggle; drag one sideways to move it, tap × to hide it,
+ * and add hidden ones back from the tray.
+ */
+@Composable
+private fun StripEditor(vm: CameraViewModel, ui: UiState) {
+    val c = LocalOnyx.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val step = with(density) { 76.dp.toPx() }
+    var items by remember(ui.mode.id) { mutableStateOf(ui.mode.strip) }
+    var dragging by remember { mutableStateOf<StripItem?>(null) }
+    var dragX by remember { mutableFloatStateOf(0f) }
+    val hidden = StripItem.entries.filter { it !in items && (ui.manual || !it.manualOnly) }
+    val wiggle = androidx.compose.animation.core.rememberInfiniteTransition(label = "wiggle")
+    val w by wiggle.animateFloat(
+        -1f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(140), androidx.compose.animation.core.RepeatMode.Reverse),
+        label = "w",
+    )
+    fun save(list: List<StripItem>) { items = list; vm.setStrip(list) }
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("ON SCREEN · drag to move", color = c.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, modifier = Modifier.weight(1f))
+            if (ui.mode.builtIn) SmallAction("Reset", on = false) { vm.resetStrip(); vm.editStrip(false) }
+            Spacer(Modifier.width(6.dp))
+            SmallAction("Done", on = true) { vm.editStrip(false) }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (items.isEmpty()) Text("Nothing on screen. Add controls below.", color = c.textFaint, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
+            items.forEachIndexed { i, item ->
+                val isDragged = dragging == item
+                Box(
+                    Modifier
+                        .graphicsLayer {
+                            rotationZ = if (isDragged) 0f else w * (if (i % 2 == 0) 1.6f else -1.6f)
+                            translationX = if (isDragged) dragX else 0f
+                            val s = if (isDragged) 1.08f else 1f
+                            scaleX = s; scaleY = s
+                        }
+                        .zIndex(if (isDragged) 1f else 0f)
+                        .pointerInput(item) {
+                            detectDragGestures(
+                                onDragStart = { dragging = item; dragX = 0f; view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) },
+                                onDragEnd = { dragging = null; dragX = 0f; vm.setStrip(items) },
+                                onDragCancel = { dragging = null; dragX = 0f },
+                            ) { change, d ->
+                                change.consume()
+                                dragX += d.x
+                                val idx = items.indexOf(item)
+                                // Snap past a neighbour once dragged far enough.
+                                if (dragX > step * 0.6f && idx < items.size - 1) {
+                                    items = items.toMutableList().also { java.util.Collections.swap(it, idx, idx + 1) }
+                                    dragX -= step; view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                } else if (dragX < -step * 0.6f && idx > 0) {
+                                    items = items.toMutableList().also { java.util.Collections.swap(it, idx, idx - 1) }
+                                    dragX += step; view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+                        },
+                ) {
+                    Row(
+                        Modifier.clip(RoundedCornerShape(999.dp)).background(c.surface).border(1.dp, c.accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(item.label, color = c.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier.size(26.dp).clip(CircleShape).background(c.surface2)
+                                .springClick("Hide ${item.label}") { save(items - item) },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("×", color = c.textDim, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+        }
+        if (hidden.isNotEmpty()) {
+            Text("HIDDEN · tap to add", color = c.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                hidden.forEach { item ->
+                    Text(
+                        "+ ${item.label}", color = c.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false,
+                        modifier = Modifier
+                            .springClick("Add ${item.label}") { save(items + item) }
+                            .clip(RoundedCornerShape(999.dp))
+                            .border(1.dp, c.line, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Long-press a mode: rearrange its controls; edit or delete it if it's yours. */
+@Composable
+private fun ModeMenu(mode: ShootMode?, onDismiss: () -> Unit, vm: CameraViewModel) {
+    var confirmDelete by remember { mutableStateOf<ShootMode?>(null) }
+    androidx.compose.material3.DropdownMenu(expanded = mode != null, onDismissRequest = onDismiss) {
+        if (mode != null) {
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Rearrange controls") },
+                onClick = { onDismiss(); vm.setMode(mode); vm.editStrip(true) },
+            )
+            if (!mode.builtIn) {
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Edit \"${mode.name}\"") }, onClick = { onDismiss(); vm.editMode(mode) })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Delete") }, onClick = { onDismiss(); confirmDelete = mode })
+            }
+            androidx.compose.material3.DropdownMenuItem(text = { Text("New mode from this") }, onClick = { onDismiss(); vm.setMode(mode); vm.newMode() })
+        }
+    }
+    confirmDelete?.let { m ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            title = { Text("Delete \"${m.name}\"?") },
+            text = { Text("Photos you took with it keep their look.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { vm.deleteMode(m.id); confirmDelete = null }) { Text("Delete") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
+        )
     }
 }
 

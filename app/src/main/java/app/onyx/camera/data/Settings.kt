@@ -35,8 +35,6 @@ enum class Accent(val label: String, val dark: Long, val light: Long) {
     ROSE("Rose", 0xFFF07A8C, 0xFFB02A44),
 }
 
-enum class CaptureMode(val label: String) { PHOTO("PHOTO"), PRO("PRO") }
-
 /**
  * Optional processing for one lens. Everything defaults to off except
  * lens distortion correction, matching the concept.
@@ -59,13 +57,23 @@ data class AppSettings(
     val volumeShutter: Boolean = true,
     val resume: Boolean = true,
     val lastLens: String? = null,
-    val lastMode: CaptureMode = CaptureMode.PHOTO,
+    /** Id of the mode used last (old saves held "PHOTO"/"PRO"). */
+    val lastMode: String = BuiltInModes.PHOTO.id,
     val processing: Map<String, Processing> = emptyMap(),
     /** Chosen in the launch sequence; null until then. */
     val phone: String? = null,
     val onboarded: Boolean = false,
+    val customModes: List<ShootMode> = emptyList(),
+    /** Your strip layout for built-in modes, by mode id. */
+    val stripLayouts: Map<String, List<StripItem>> = emptyMap(),
 ) {
     fun processingFor(lensKey: String) = processing[lensKey] ?: Processing()
+
+    /** Every mode in carousel order, with your strip layouts applied. */
+    val modes: List<ShootMode>
+        get() = (BuiltInModes.all + customModes).map { m -> stripLayouts[m.id]?.let { m.copy(strip = it) } ?: m }
+
+    fun mode(id: String) = modes.firstOrNull { it.id == id } ?: BuiltInModes.PHOTO
 }
 
 private val Context.store by preferencesDataStore("onyx_settings")
@@ -84,6 +92,8 @@ class SettingsRepository(private val context: Context) {
         val processing = stringPreferencesKey("processing")
         val phone = stringPreferencesKey("phone")
         val onboarded = booleanPreferencesKey("onboarded")
+        val customModes = stringPreferencesKey("custom_modes")
+        val stripLayouts = stringPreferencesKey("strip_layouts")
     }
 
     val settings: Flow<AppSettings> = context.store.data.map { it.toSettings() }
@@ -96,10 +106,12 @@ class SettingsRepository(private val context: Context) {
         volumeShutter = this[K.volume] ?: true,
         resume = this[K.resume] ?: true,
         lastLens = this[K.lastLens],
-        lastMode = enum(K.lastMode, CaptureMode.PHOTO),
+        lastMode = when (val m = this[K.lastMode]) { null, "PHOTO" -> "photo"; "PRO" -> "pro"; else -> m },
         processing = decodeProcessing(this[K.processing]),
         phone = this[K.phone],
         onboarded = this[K.onboarded] ?: false,
+        customModes = ShootMode.listFromJson(this[K.customModes]),
+        stripLayouts = decodeLayouts(this[K.stripLayouts]),
     )
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
@@ -112,15 +124,23 @@ class SettingsRepository(private val context: Context) {
             p[K.volume] = n.volumeShutter
             p[K.resume] = n.resume
             n.lastLens?.let { p[K.lastLens] = it } ?: p.remove(K.lastLens)
-            p[K.lastMode] = n.lastMode.name
+            p[K.lastMode] = n.lastMode
             p[K.processing] = encodeProcessing(n.processing)
             n.phone?.let { p[K.phone] = it } ?: p.remove(K.phone)
             p[K.onboarded] = n.onboarded
+            p[K.customModes] = ShootMode.listToJson(n.customModes)
+            p[K.stripLayouts] = n.stripLayouts.entries.joinToString(";") { (k, v) -> k + "=" + v.joinToString(",") { it.name } }
         }
     }
 
     private inline fun <reified E : Enum<E>> Preferences.enum(key: Preferences.Key<String>, def: E): E =
         this[key]?.let { v -> enumValues<E>().firstOrNull { it.name == v } } ?: def
+
+    private fun decodeLayouts(s: String?): Map<String, List<StripItem>> =
+        s.orEmpty().split(";").filter { "=" in it }.associate { row ->
+            val (k, v) = row.split("=", limit = 2)
+            k to v.split(",").mapNotNull { n -> StripItem.entries.firstOrNull { it.name == n } }
+        }
 
     // Compact text format: lens|noise|sharpen|hot|dist|ab;lens|...
     private fun encodeProcessing(m: Map<String, Processing>) = m.entries.joinToString(";") { (k, v) ->

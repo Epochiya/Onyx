@@ -52,6 +52,9 @@ import app.onyx.camera.ui.CameraScreen
 import app.onyx.camera.ui.CameraViewModel
 import app.onyx.camera.ui.Screen
 import app.onyx.camera.ui.LaunchSequence
+import app.onyx.camera.ui.ModeBuilder
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.saveable.rememberSaveable
 import app.onyx.camera.ui.SettingsScreen
 import app.onyx.camera.ui.components.Pill
@@ -127,8 +130,9 @@ class MainActivity : ComponentActivity() {
         val editorState by editor.state.collectAsStateWithLifecycle()
         val inSettings = ui.screen == Screen.SETTINGS
         val inEditor = ui.screen == Screen.EDITOR
-        // The camera stays under Settings and the editor, pushed back slightly for depth.
-        val depth by animateFloatAsState(if (inSettings || inEditor) 0.94f else 1f, Motion.gentle(), label = "depth")
+        val inBuilder = ui.screen == Screen.MODE_BUILDER
+        // The camera stays under the other screens, pushed back slightly for depth.
+        val depth by animateFloatAsState(if (inSettings || inEditor || inBuilder) 0.94f else 1f, Motion.gentle(), label = "depth")
 
         Box(Modifier.fillMaxSize().background(LocalOnyx.current.bg)) {
             Box(Modifier.graphicsLayer { scaleX = depth; scaleY = depth; alpha = 0.4f + 0.6f * ((depth - 0.94f) / 0.06f) }) {
@@ -148,6 +152,17 @@ class MainActivity : ComponentActivity() {
                 exit = scaleOut(Motion.snappy(), targetScale = 0.15f, transformOrigin = TransformOrigin(0.12f, 0.93f)) + fadeOut(Motion.fade(200)),
             ) {
                 EditorScreen(editor, editorState, onClose = { vm.show(Screen.CAMERA) })
+            }
+            // The mode builder rises from the mode carousel.
+            AnimatedVisibility(
+                visible = inBuilder && ui.editingMode != null,
+                enter = slideInVertically(Motion.sheet) { it } + fadeIn(Motion.fade()),
+                exit = slideOutVertically(Motion.sheet) { it } + fadeOut(Motion.fade()),
+            ) {
+                val draft = ui.editingMode
+                if (draft != null) {
+                    ModeBuilder(vm, draft, ui.backLenses, existing = s.customModes.any { it.id == draft.id })
+                }
             }
         }
     }

@@ -60,6 +60,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -85,6 +88,8 @@ fun Viewfinder(
     captureKey: Int,
     switchKey: Any?,
     zoomHint: Float = 1f,
+    look: app.onyx.camera.editor.EditParams? = null,
+    lookCube: app.onyx.camera.editor.GpuCube? = null,
     onTexture: (SurfaceTexture?) -> Unit,
     onTap: (Float, Float) -> Unit,
     onLongPress: () -> Unit,
@@ -95,6 +100,15 @@ fun Viewfinder(
     val curtain = remember { Animatable(1f) }
     val shutterDim = remember { Animatable(0f) }
     val gridAlpha by animateFloatAsState(if (grid) 1f else 0f, tween(250), label = "grid")
+
+    var vfSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val lookLut = remember(look?.curves) {
+        if (look != null && android.os.Build.VERSION.SDK_INT >= 33 && app.onyx.camera.editor.Renderer.hasCurves(look)) app.onyx.camera.editor.Renderer.buildLut(look) else null
+    }
+    val lookEffect = remember(look, vfSize, lookLut, lookCube) {
+        if (look == null || look.isShaderIdentity || vfSize == androidx.compose.ui.unit.IntSize.Zero || android.os.Build.VERSION.SDK_INT < 33) null
+        else app.onyx.camera.editor.Renderer.effect(look, vfSize.width.toFloat(), vfSize.height.toFloat(), lookLut, lookCube).asComposeRenderEffect()
+    }
 
     // The picture itself moves: it "zooms" toward a longer lens or back out to a wider one,
     // and gives a small squeeze when the shutter fires.
@@ -138,7 +152,11 @@ fun Viewfinder(
                     }
                 }
             },
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { vfSize = it }
+                // A mode's look runs live on the preview; the saved file stays untouched.
+                .graphicsLayer { renderEffect = lookEffect },
         )
         // Gestures + overlays
         Box(
@@ -251,11 +269,15 @@ fun LensPills(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
 
 /** Mode carousel: tap a mode or swipe sideways anywhere on it. */
 @Composable
-fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+/** Mode carousel: tap or swipe to change mode, long-press for options. The last item may be "+ MODE". */
+fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit, onLongPress: (Int) -> Unit = {}) {
+    val itemW = 100
+    // Swiping moves between modes, never onto the trailing "+ MODE".
+    val lastSwipe = if (modes.lastOrNull()?.startsWith("+") == true) modes.size - 2 else modes.size - 1
     val c = LocalOnyx.current
     val view = LocalView.current
     var drag by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val shift by animateDpAsState((-(selected - (modes.size - 1) / 2f) * 84).dp, Motion.snappy(), label = "modes")
+    val shift by animateDpAsState((-(selected - (modes.size - 1) / 2f) * itemW).dp, Motion.snappy(), label = "modes")
     Box(
         Modifier
             .fillMaxWidth()
@@ -265,7 +287,7 @@ fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit) {
                 state = rememberDraggableState { drag += it },
                 onDragStopped = {
                     if (abs(drag) > 40f) {
-                        val next = (selected + if (drag < 0) 1 else -1).coerceIn(0, modes.size - 1)
+                        val next = (selected + if (drag < 0) 1 else -1).coerceIn(0, lastSwipe.coerceAtLeast(0))
                         if (next != selected) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             onSelect(next)
@@ -283,15 +305,24 @@ fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit) {
                 val s by animateFloatAsState(if (on) 1.08f else 1f, Motion.bouncy(), label = "modeScale")
                 Box(
                     Modifier
-                        .size(width = 84.dp, height = 40.dp)
+                        .size(width = itemW.dp, height = 40.dp)
                         .graphicsLayer { scaleX = s; scaleY = s }
-                        .clickable(remember { MutableInteractionSource() }, null, role = Role.Tab) {
-                            if (!on) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onSelect(i)
+                        .semantics { contentDescription = m.lowercase() + " mode" }
+                        .pointerInput(i, on) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (!on) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onSelect(i)
+                                },
+                                onLongPress = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    onLongPress(i)
+                                },
+                            )
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(m, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp)
+                    Text(m, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
