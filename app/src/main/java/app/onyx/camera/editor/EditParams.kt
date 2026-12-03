@@ -49,8 +49,11 @@ data class Crop(
     val flip: Boolean = false,
     val angle: Float = 0f, // straighten, degrees -45..45
     val aspect: Aspect = Aspect.FREE,
+    /** Keystone correction, -1..1: vertical (converging verticals) and horizontal. */
+    val perspV: Float = 0f,
+    val perspH: Float = 0f,
 ) {
-    val isIdentity get() = left <= 0f && top <= 0f && right >= 1f && bottom >= 1f && turns % 4 == 0 && !flip && angle == 0f
+    val isIdentity get() = left <= 0f && top <= 0f && right >= 1f && bottom >= 1f && turns % 4 == 0 && !flip && angle == 0f && perspV == 0f && perspH == 0f
     val width get() = right - left
     val height get() = bottom - top
 }
@@ -97,6 +100,8 @@ data class EditParams(
     val lutAmount: Float = 1f,
     // Geometry
     val crop: Crop = Crop(),
+    // Professional controls: sharpening, noise, optics, parametric curve, calibration, effects
+    val pro: ProParams = ProParams(),
 ) {
     fun curve(ch: CurveChannel) = curves[ch] ?: IDENTITY_CURVE
 
@@ -104,6 +109,9 @@ data class EditParams(
 
     /** True when the colour shader has nothing to do (geometry may still change). */
     val isShaderIdentity get() = copy(crop = Crop()) == EditParams()
+
+    /** Everything the curve table is built from (point curves plus the parametric regions). */
+    val curveKey get() = curves to listOf(pro.pHighlights, pro.pLights, pro.pDarks, pro.pShadows)
 
     /** The look without geometry: what a preset stores and compares. */
     val look get() = copy(crop = Crop())
@@ -128,7 +136,9 @@ data class EditParams(
         put("crop", JSONObject().apply {
             put("l", crop.left); put("t", crop.top); put("r", crop.right); put("b", crop.bottom)
             put("turns", crop.turns); put("flip", crop.flip); put("angle", crop.angle); put("aspect", crop.aspect.name)
+            put("pv", crop.perspV); put("ph", crop.perspH)
         })
+        put("pro", pro.toJson())
     }
 
     companion object {
@@ -167,8 +177,10 @@ data class EditParams(
                         c.optDouble("r", 1.0).toFloat(), c.optDouble("b", 1.0).toFloat(),
                         c.optInt("turns", 0), c.optBoolean("flip", false), c.optDouble("angle", 0.0).toFloat(),
                         Aspect.entries.firstOrNull { it.name == c.optString("aspect") } ?: Aspect.FREE,
+                        perspV = c.optDouble("pv", 0.0).toFloat(), perspH = c.optDouble("ph", 0.0).toFloat(),
                     )
                 } ?: Crop(),
+                pro = o.optJSONObject("pro")?.let { ProParams.fromJson(it) } ?: ProParams(),
             )
         }
     }

@@ -135,6 +135,7 @@ class CameraEngine(context: Context) {
         this@CameraEngine.controls = controls
         this@CameraEngine.manual = manual
         focusPoint = null
+        awaitingFirstFrame = true
 
         val logical = manager.getCameraCharacteristics(lens.cameraId)
         chars = logical
@@ -442,8 +443,19 @@ class CameraEngine(context: Context) {
         }
     }
 
+    /** Set when a camera starts; cleared by its first finished preview frame. */
+    @Volatile private var awaitingFirstFrame = false
+
+    private val _firstFrame = MutableStateFlow(0L)
+    /** Changes each time a newly started camera delivers its first frame (for hiding the switch). */
+    val firstFrame: StateFlow<Long> = _firstFrame
+
     private val previewCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (awaitingFirstFrame) {
+                awaitingFirstFrame = false
+                _firstFrame.value = System.nanoTime()
+            }
             result.get(CaptureResult.SENSOR_SENSITIVITY)?.let { if (!manualExposure()) lastIso = it }
             result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { if (!manualExposure()) lastExposure = it }
             if (result.get(CaptureResult.CONTROL_AWB_MODE) == CameraMetadata.CONTROL_AWB_MODE_AUTO) {

@@ -97,6 +97,8 @@ fun Viewfinder(
     look: app.onyx.camera.editor.EditParams? = null,
     lookCube: app.onyx.camera.editor.GpuCube? = null,
     backdrop: app.onyx.camera.ui.fx.Backdrop? = null,
+    /** A camera is starting up: blur over the swap until its first frame. */
+    switching: Boolean = false,
     onTexture: (SurfaceTexture?) -> Unit,
     onTap: (Float, Float) -> Unit,
     onLongPress: () -> Unit,
@@ -111,7 +113,7 @@ fun Viewfinder(
     val gridAlpha by animateFloatAsState(if (grid) 1f else 0f, tween(250), label = "grid")
 
     var vfSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    val lookLut = remember(look?.curves) {
+    val lookLut = remember(look?.curveKey) {
         if (look != null && android.os.Build.VERSION.SDK_INT >= 33 && app.onyx.camera.editor.Renderer.hasCurves(look)) app.onyx.camera.editor.Renderer.buildLut(look) else null
     }
     val lookEffect = remember(look, vfSize, lookLut, lookCube) {
@@ -128,7 +130,7 @@ fun Viewfinder(
     LaunchedEffect(switchKey) {
         val from = if (zoomHint > lastZoom) 0.9f else if (zoomHint < lastZoom) 1.12f else 1f
         lastZoom = zoomHint
-        curtain.snapTo(0.85f)
+        curtain.snapTo(0.25f) // just a hint of dimming; the blur does the hiding
         scale.snapTo(from)
         delay(120)
         launch { scale.animateTo(1f, Motion.gentle()) }
@@ -148,6 +150,25 @@ fun Viewfinder(
             .background(c.viewfinder)
             .graphicsLayer { scaleX = scale.value; scaleY = scale.value },
     ) {
+        // Lens switches blur in fast, hold while the new camera starts, then sharpen with a slight
+        // settle, so the swap (and its first soft frames) reads as refocusing rather than a cut.
+        val switchBlur = remember { Animatable(0f) }
+        LaunchedEffect(switching) {
+            if (switching) switchBlur.animateTo(1f, tween(140))
+            else switchBlur.animateTo(0f, tween(380, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val b = switchBlur.value
+                    val r = b * 30.dp.toPx()
+                    renderEffect = if (r > 0.5f && android.os.Build.VERSION.SDK_INT >= 31) androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Clamp) else null
+                    val s = 1f + 0.035f * b
+                    scaleX = s; scaleY = s
+                    alpha = 1f - 0.15f * b
+                },
+        ) {
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {
@@ -169,6 +190,7 @@ fun Viewfinder(
                 // A mode's look runs live on the preview; the saved file stays untouched.
                 .graphicsLayer { renderEffect = lookEffect },
         )
+        }
         // Gestures + overlays
         Box(
             Modifier
@@ -285,10 +307,14 @@ fun LensPills(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
 /** Mode carousel: tap a mode or swipe sideways anywhere on it. */
 @Composable
 /** Mode carousel: tap or swipe to change mode, long-press for options. The last item may be "+ MODE". */
-fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit, onLongPress: (Int) -> Unit = {}) {
+fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit, onLongPress: (Int) -> Unit = {}, swipeMax: Int = -1) {
     val itemW = 100
-    // Swiping moves between modes, never onto the trailing "+ MODE".
-    val lastSwipe = if (modes.lastOrNull()?.startsWith("+") == true) modes.size - 2 else modes.size - 1
+    // Swiping moves between modes, never onto a trailing "+ MODE" or "More".
+    val lastSwipe = when {
+        swipeMax >= 0 -> swipeMax
+        modes.lastOrNull()?.startsWith("+") == true -> modes.size - 2
+        else -> modes.size - 1
+    }
     val c = LocalOnyx.current
     val view = LocalView.current
     var drag by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }

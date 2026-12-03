@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.click
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ActivityScenario
@@ -112,20 +113,64 @@ class CameraLayoutTest {
             val hasZoom = compose.onAllNodes(androidx.compose.ui.test.hasTestTag("zoom")).fetchSemanticsNodes().isNotEmpty()
             val slot0 = compose.onNodeWithTag("strip_slot").getBoundsInRoot()
             val zoom0 = if (hasZoom) compose.onNodeWithTag("zoom").getBoundsInRoot() else null
-            val modes = BuiltInModes.all
-            // Step through neighbours (clicks need the mode on screen): out to Street B&W and back.
-            for (id in listOf("pro", "video", "cine", "cine_log", "street_bw", "cine_log", "cine", "video", "pro", "photo")) {
-                val i = modes.indexOfFirst { it.id == id }
-                compose.onNodeWithTag("mode_$i").performClick()
+            fun check(name: String) {
                 Thread.sleep(1200)
                 compose.waitForIdle()
                 val slot = compose.onNodeWithTag("strip_slot").getBoundsInRoot()
-                assertTrue("strip slot moved in $id: $slot0 → $slot", near(slot0, slot))
+                assertTrue("strip slot moved in $name: $slot0 → $slot", near(slot0, slot))
                 if (zoom0 != null) {
                     val z = compose.onNodeWithTag("zoom").getBoundsInRoot()
-                    assertTrue("zoom control moved in $id: $zoom0 → $z", abs((z.top - zoom0.top).value) <= 1f)
+                    assertTrue("zoom control moved in $name: $zoom0 → $z", abs((z.top - zoom0.top).value) <= 1f)
                 }
             }
+            // The carousel: Photo (0), Pro (1), Video (2), More (3).
+            for ((i, name) in listOf(1 to "pro", 2 to "video", 1 to "pro", 0 to "photo")) {
+                compose.onNodeWithTag("mode_$i").performClick()
+                check(name)
+            }
+            // Everything else lives in the More popup; picking one shows its name in the carousel.
+            for (id in listOf("cine", "cine_log", "street_bw", "night")) {
+                compose.onNodeWithTag("mode_3").performClick()
+                compose.waitUntil(3_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("more_popup")).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag("more_$id").performClick()
+                check(id)
+                compose.onNodeWithTag("more_popup").assertDoesNotExist()
+            }
+            compose.onNodeWithTag("mode_0").performClick()
+            check("photo again")
+        }
+    }
+
+    @Test
+    fun cameraPickerListsCamerasAndCloses() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        runBlocking { SettingsRepository(ctx).update { it.copy(onboarded = true, lastMode = BuiltInModes.PHOTO.id, phone = "OTHER") } }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            compose.waitUntil(15_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("camera_button")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("camera_button").performClick()
+            compose.waitUntil(3_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("camera_popup")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("camera_0").assertExists()
+            compose.onNodeWithTag("camera_0").performClick()
+            compose.waitForIdle()
+            Thread.sleep(600)
+            compose.onNodeWithTag("camera_popup").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun moreHasAnAddTile() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        runBlocking { SettingsRepository(ctx).update { it.copy(onboarded = true, lastMode = BuiltInModes.PHOTO.id, phone = "OTHER") } }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            compose.waitUntil(15_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("mode_3")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("mode_3").performClick()
+            compose.waitUntil(3_000) { compose.onAllNodes(androidx.compose.ui.test.hasTestTag("more_add")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("more_add").assertExists()
+            // Tapping outside closes it.
+            compose.onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(centerX, height * 0.3f)) }
+            compose.waitForIdle()
+            Thread.sleep(400)
+            compose.onNodeWithTag("more_popup").assertDoesNotExist()
         }
     }
 }

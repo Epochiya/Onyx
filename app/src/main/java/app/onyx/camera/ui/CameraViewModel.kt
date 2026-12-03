@@ -91,6 +91,8 @@ data class UiState(
     val zoomStops: List<Float> = emptyList(),
     val minZoom: Float = 1f,
     val maxZoom: Float = 1f,
+    /** A camera is starting up (lens change, flip, photo↔video): the viewfinder blurs to hide the swap. */
+    val switching: Boolean = false,
 ) {
     val backLenses get() = lenses.filter { !it.front }
     val lens: Lens? get() = if (front) lenses.firstOrNull { it.front } else backLenses.getOrNull(backIndex)
@@ -163,8 +165,26 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var switchTimeout: kotlinx.coroutines.Job? = null
+
+    /** Blur the viewfinder until the new camera's first frame arrives (or 2 s, as a safety net). */
+    private fun beginSwitch() {
+        _ui.update { it.copy(switching = true) }
+        switchTimeout?.cancel()
+        switchTimeout = viewModelScope.launch { kotlinx.coroutines.delay(2000); _ui.update { it.copy(switching = false) } }
+    }
+
     init {
         viewModelScope.launch {
+            // A frame from the new camera: give it a moment to settle (exposure, focus), then unblur.
+            launch {
+                engine.firstFrame.collect { t ->
+                    if (t == 0L) return@collect
+                    kotlinx.coroutines.delay(90)
+                    switchTimeout?.cancel()
+                    _ui.update { it.copy(switching = false) }
+                }
+            }
             val s = settings.filterNotNull().first()
             loadLenses(s)
             initialised = true
@@ -234,6 +254,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 try {
                     if (key != startedKey) {
+                        if (startedKey != null) beginSwitch()
                         engine.start(lens, tex, format, proc, ctl, manual, night, video)
                         startedKey = key
                         _ui.update { it.copy(ranges = engine.ranges(), rawActive = engine.rawActive, logActive = video != null && engine.logActive) }

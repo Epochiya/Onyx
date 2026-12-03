@@ -24,7 +24,7 @@ import java.io.File
 import java.security.MessageDigest
 
 enum class Tool(val label: String) {
-    PRESETS("Presets"), LIGHT("Light"), COLOR("Color"), DETAIL("Detail"), CURVES("Curves"),
+    PRESETS("Presets"), LIGHT("Light"), COLOR("Color"), DETAIL("Detail"), OPTICS("Optics"), CURVES("Curves"),
     HSL("HSL"), GRADING("Grading"), EFFECTS("Effects"), CROP("Crop"),
 }
 
@@ -42,7 +42,30 @@ data class EditorState(
     val luts: List<String> = emptyList(),
     val cube: GpuCube? = null,
     val supported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
+    // ---- professional view tools ----
+    /** RGB + luminance histogram of the edited result (64 bins each, 0..1 heights). */
+    val histogram: Histogram? = null,
+    val showHistogram: Boolean = true,
+    /** Blown highlights red, crushed shadows blue. */
+    val clipWarn: Boolean = false,
+    /** Split before/after with a draggable divider. */
+    val split: Boolean = false,
+    /** White-balance eyedropper armed: the next tap on the photo picks a neutral. */
+    val picking: Boolean = false,
+    /** Settings copied from a photo, ready to paste onto another. */
+    val copied: EditParams? = null,
+    val exportOptions: ExportOptions = ExportOptions(),
+    val showExport: Boolean = false,
 )
+
+class Histogram(val r: FloatArray, val g: FloatArray, val b: FloatArray, val l: FloatArray, val clipHigh: Float, val clipLow: Float)
+
+enum class ExportFormat(val label: String, val ext: String, val mime: String) {
+    JPEG("JPEG", "jpg", "image/jpeg"), PNG("PNG", "png", "image/png"), WEBP("WebP lossless", "webp", "image/webp"),
+}
+
+/** Export: format, JPEG quality, and long-edge size (0 = full resolution). */
+data class ExportOptions(val format: ExportFormat = ExportFormat.JPEG, val quality: Int = 95, val maxEdge: Int = 0)
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -80,6 +103,8 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             ensureCube(recipe)
+            histSource = null
+            refreshHistogram()
         }
     }
 
@@ -90,6 +115,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** Live change while a control is moving; not an undo step yet. */
     fun preview(p: EditParams) {
         _state.update { it.copy(params = p) }
+        refreshHistogram()
         ensureCube(p)
     }
 
@@ -113,6 +139,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     private fun publish() {
         val p = history[cursor]
         _state.update { it.copy(params = p, canUndo = cursor > 0, canRedo = cursor < history.size - 1) }
+        refreshHistogram()
         persist(p)
         ensureCube(p)
     }
@@ -213,7 +240,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     val cube = s.params.lut?.let { name -> s.cube?.takeIf { it.name == name } ?: loadCube(name) }
                     val out = Renderer.renderFull(shaped, s.params, cube)
                     shaped.recycle()
-                    saver.saveEdited(out).also { out.recycle() }
+                    // Size and format from the export options.
+                    val o = s.exportOptions
+                    val sized = if (o.maxEdge > 0 && maxOf(out.width, out.height) > o.maxEdge) {
+                        val k = o.maxEdge.toFloat() / maxOf(out.width, out.height)
+                        Bitmap.createScaledBitmap(out, (out.width * k).toInt(), (out.height * k).toInt(), true).also { out.recycle() }
+                    } else out
+                    saver.saveEdited(sized, o.format.ext, o.format.mime, o.format.compress, o.quality).also { sized.recycle() }
                 }
             }
             _state.update {
@@ -226,6 +259,70 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    // ---------- professional view tools ----------
+
+    fun toggleHistogram() = _state.update { it.copy(showHistogram = !it.showHistogram) }
+    fun toggleClipWarn() = _state.update { it.copy(clipWarn = !it.clipWarn) }
+    fun toggleSplit() = _state.update { it.copy(split = !it.split) }
+    fun armPicker(on: Boolean = !_state.value.picking) = _state.update { it.copy(picking = on) }
+    fun showExport(on: Boolean) = _state.update { it.copy(showExport = on) }
+    fun setExportOptions(o: ExportOptions) = _state.update { it.copy(exportOptions = o) }
+
+    /** Copies the look (not the crop) to paste onto other photos. */
+    fun copySettings() = _state.update { it.copy(copied = it.params.look, message = "Settings copied") }
+
+    /** Pastes the copied look, keeping this photo's crop. */
+    fun pasteSettings() {
+        val c = _state.value.copied ?: return
+        commit(c.copy(crop = _state.value.params.crop))
+        _state.update { it.copy(message = "Settings pasted") }
+    }
+
+    /**
+     * Eyedropper: sets temperature and tint so the tapped spot (x, y in 0..1 of the shaped photo)
+     * comes out neutral grey. Averages a small patch to ignore noise.
+     */
+    fun pickNeutral(x: Float, y: Float) {
+        val s = _state.value
+        val prev = s.preview ?: return
+        viewModelScope.launch {
+            val wb = withContext(Dispatchers.Default) {
+                val shaped = Geometry.apply(prev, s.params.crop)
+                neutralFrom(shaped, x, y).also { if (shaped !== prev) shaped.recycle() }
+            }
+            _state.update { it.copy(picking = false) }
+            if (wb == null) { _state.update { it.copy(message = "Pick a lighter spot") }; return@launch }
+            commit(_state.value.params.copy(temp = wb.first, tint = wb.second))
+        }
+    }
+
+    private var histJob: Job? = null
+    private var histSource: Bitmap? = null
+
+    /** Re-measures the histogram shortly after edits settle, from a small render of the result. */
+    private fun refreshHistogram() {
+        val s = _state.value
+        val prev = s.preview ?: return
+        if (!s.supported) return
+        histJob?.cancel()
+        histJob = viewModelScope.launch {
+            delay(140)
+            val h = withContext(Dispatchers.Default) {
+                runCatching {
+                    val small = histSource?.takeIf { it.width <= 360 } ?: run {
+                        val k = 320f / maxOf(prev.width, prev.height)
+                        Bitmap.createScaledBitmap(prev, (prev.width * k).toInt().coerceAtLeast(1), (prev.height * k).toInt().coerceAtLeast(1), true)
+                    }.also { histSource = it }
+                    val shaped = Geometry.apply(small, s.params.crop)
+                    val cube = s.params.lut?.let { n -> s.cube?.takeIf { it.name == n } }
+                    val out = if (s.params.isShaderIdentity) shaped else Renderer.renderFull(shaped, s.params, cube)
+                    histogramOf(out)
+                }.getOrNull()
+            }
+            if (h != null) _state.update { it.copy(histogram = h) }
+        }
+    }
 
     // ---------- files ----------
 

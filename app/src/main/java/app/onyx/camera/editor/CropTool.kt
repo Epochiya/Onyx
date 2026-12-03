@@ -69,7 +69,9 @@ fun CropView(base: Bitmap, crop: Crop, onChange: (Crop) -> Unit, onCommit: () ->
     val c = LocalOnyx.current
     val view = LocalView.current
     val density = LocalDensity.current
-    val oriented = remember(base, crop.turns, crop.flip) { Geometry.oriented(base, crop.turns, crop.flip) }
+    // Orientation and perspective are baked in; straightening stays live on the GPU below.
+    val turned = remember(base, crop.turns, crop.flip) { Geometry.oriented(base, crop.turns, crop.flip) }
+    val oriented = remember(turned, crop.perspV, crop.perspH) { Geometry.perspective(turned, crop.perspV, crop.perspH) }
     val image = remember(oriented) { oriented.asImageBitmap() }
     val frameAspect = oriented.width.toFloat() / oriented.height
     val cur by rememberUpdatedState(crop)
@@ -243,4 +245,7 @@ fun CropPanel(p: EditParams, preview: Bitmap?, vm: EditorViewModel) {
         "Straighten", crop.angle, { vm.preview(p.copy(crop = crop.copy(angle = it))) }, { vm.commit() },
         min = -45f, max = 45f, display = { String.format(Locale.US, "%.1f°", it) }, detent = 0.003f,
     )
+    // Keystone: square up buildings that lean in (vertical) or walls shot at an angle (horizontal).
+    AdjustSlider("Vertical perspective", crop.perspV, { vm.preview(p.copy(crop = crop.copy(perspV = it))) }, { vm.commit() })
+    AdjustSlider("Horizontal perspective", crop.perspH, { vm.preview(p.copy(crop = crop.copy(perspH = it))) }, { vm.commit() })
 }

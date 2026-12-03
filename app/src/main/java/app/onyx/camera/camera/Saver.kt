@@ -45,9 +45,12 @@ class Saver(private val context: Context) {
     }
 
     /** Saves an edited copy next to the originals; the original file is never touched. */
-    fun saveEdited(bitmap: Bitmap): Uri {
-        val name = "ONYX_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + "_edit.jpg"
-        return write(name, "image/jpeg") { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+    fun saveEdited(
+        bitmap: Bitmap, ext: String = "jpg", mime: String = "image/jpeg",
+        format: Bitmap.CompressFormat = Bitmap.CompressFormat.JPEG, quality: Int = 95,
+    ): Uri {
+        val name = "ONYX_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + "_edit.$ext"
+        return write(name, mime) { bitmap.compress(format, quality, it) }
             ?: error("Couldn't create the file")
     }
 

@@ -52,12 +52,40 @@ object Geometry {
         return out
     }
 
-    /** The full geometry: orient, straighten, crop. */
+    /**
+     * Keystone correction. [v] > 0 widens the top (fixes buildings leaning in), < 0 the bottom;
+     * [h] > 0 widens the left side, < 0 the right. The source shape that becomes the full frame
+     * always lies inside the photo, so there are no empty corners.
+     */
+    fun perspective(src: Bitmap, v: Float, h: Float): Bitmap {
+        if (v == 0f && h == 0f) return src
+        val w = src.width.toFloat()
+        val ht = src.height.toFloat()
+        val top = (v * 0.22f).coerceAtLeast(0f)
+        val bottom = (-v * 0.22f).coerceAtLeast(0f)
+        val left = (h * 0.22f).coerceAtLeast(0f)
+        val right = (-h * 0.22f).coerceAtLeast(0f)
+        val from = floatArrayOf(
+            w * top, ht * left, // top-left
+            w * (1 - top), ht * right, // top-right
+            w * (1 - bottom), ht * (1 - right), // bottom-right
+            w * bottom, ht * (1 - left), // bottom-left
+        )
+        val to = floatArrayOf(0f, 0f, w, 0f, w, ht, 0f, ht)
+        val m = Matrix().apply { setPolyToPoly(from, 0, to, 0, 4) }
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        return out
+    }
+
+    /** The full geometry: orient, fix perspective, straighten, crop. */
     fun apply(src: Bitmap, crop: Crop): Bitmap {
         if (crop.isIdentity) return src
         val o = oriented(src, crop.turns, crop.flip)
-        val s = straightened(o, crop.angle)
-        if (o !== src && s !== o) o.recycle()
+        val p = perspective(o, crop.perspV, crop.perspH)
+        if (o !== src && p !== o) o.recycle()
+        val s = straightened(p, crop.angle)
+        if (p !== src && s !== p) p.recycle()
         val l = (crop.left.coerceIn(0f, 1f) * s.width).roundToInt()
         val t = (crop.top.coerceIn(0f, 1f) * s.height).roundToInt()
         val r = (crop.right.coerceIn(0f, 1f) * s.width).roundToInt().coerceAtLeast(l + 1)

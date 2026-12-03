@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.heightIn
@@ -122,6 +123,11 @@ fun CameraScreen(
     val topShift = with(density) { -48.dp.toPx() }
     val bottomShift = with(density) { 90.dp.toPx() }
 
+    // Quick menus and the long-press mode menu.
+    var moreOpen by remember { mutableStateOf(false) }
+    var cameraOpen by remember { mutableStateOf(false) }
+    var menuFor by remember { mutableStateOf<ShootMode?>(null) }
+
     // The viewfinder is recorded once so floating panels can frost over it.
     val backdrop = rememberBackdrop()
     CompositionLocalProvider(LocalBackdrop provides backdrop) {
@@ -142,6 +148,8 @@ fun CameraScreen(
             IconChip(Icons.Outlined.Settings, "Settings") { vm.show(Screen.SETTINGS) }
             Spacer(Modifier.width(8.dp))
             IconChip(Icons.Outlined.Grid3x3, "Grid", active = s.grid) { vm.updateSettings { it.copy(grid = !it.grid) } }
+            Spacer(Modifier.width(8.dp))
+            CameraButton(ui.lens) { moreOpen = false; cameraOpen = !cameraOpen }
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 // Badges slide to their new text instead of snapping.
@@ -170,6 +178,7 @@ fun CameraScreen(
                 look = if (ui.logActive) logMonitor else ui.mode.look,
                 lookCube = ui.lookCube,
                 backdrop = backdrop,
+                switching = ui.switching,
                 onTexture = vm::onTexture,
                 onTap = vm::tapFocus,
                 onLongPress = vm::clearFocus,
@@ -230,17 +239,44 @@ fun CameraScreen(
             }
 
             MessageToast(ui.message, vm::dismissMessage, Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
+
+            // Quick menus, frosted over the live picture.
+            GlassPopup(
+                visible = moreOpen, onDismiss = { moreOpen = false },
+                anchor = Alignment.BottomCenter, origin = TransformOrigin(0.5f, 1f), tag = "more_popup",
+                modifier = Modifier.padding(bottom = 8.dp),
+            ) {
+                MoreModes(
+                    s.modes, ui.mode.id,
+                    onPick = { moreOpen = false; vm.setMode(it) },
+                    onLongPress = { moreOpen = false; menuFor = it },
+                    onAdd = { moreOpen = false; vm.newMode() },
+                )
+            }
+            GlassPopup(
+                visible = cameraOpen, onDismiss = { cameraOpen = false },
+                anchor = Alignment.TopStart, origin = TransformOrigin(0.2f, 0f), tag = "camera_popup",
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp),
+            ) {
+                CameraPicker(ui.lenses, ui.lens) { l ->
+                    cameraOpen = false
+                    if (l.front) { if (!ui.front) vm.flip() }
+                    else vm.selectLens(ui.backLenses.indexOfFirst { it.key == l.key })
+                }
+            }
         }
 
-        // ---- mode carousel: its own row, always in the same place ----
+        // ---- mode carousel: Photo, Pro, Video, and More (which shows the chosen extra mode's name) ----
         val modes = s.modes
-        var menuFor by remember { mutableStateOf<ShootMode?>(null) }
+        val main = CAROUSEL_IDS.mapNotNull { id -> modes.firstOrNull { it.id == id } }
+        val inMore = main.none { it.id == ui.mode.id }
         Box(Modifier.fillMaxWidth().graphicsLayer { alpha = bottomIn.value.coerceIn(0f, 1f) }) {
             ModeRow(
-                modes.map { it.label } + "+ MODE",
-                modes.indexOfFirst { it.id == ui.mode.id }.coerceAtLeast(0),
-                onSelect = { i -> if (i == modes.size) vm.newMode() else vm.setMode(modes[i]) },
-                onLongPress = { i -> modes.getOrNull(i)?.let { menuFor = it } },
+                main.map { it.label } + (if (inMore) ui.mode.label + " ▾" else "MORE ▾"),
+                if (inMore) main.size else main.indexOfFirst { it.id == ui.mode.id },
+                onSelect = { i -> if (i < main.size) { moreOpen = false; vm.setMode(main[i]) } else { cameraOpen = false; moreOpen = !moreOpen } },
+                onLongPress = { i -> menuFor = if (i < main.size) main[i] else ui.mode },
+                swipeMax = main.size - 1,
             )
             ModeMenu(menuFor, onDismiss = { menuFor = null }, vm = vm)
         }
