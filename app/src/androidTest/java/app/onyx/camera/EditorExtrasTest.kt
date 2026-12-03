@@ -93,9 +93,21 @@ class EditorExtrasTest {
         assertTrue(abs(255 - Color.red(p) - Color.red(q)) < 12)
     }
 
+    /** A card with fine and coarse detail for the clarity / texture sliders to act on. */
+    private fun detailCard(w: Int = 120, h: Int = 80): Bitmap {
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        for (y in 0 until h) for (x in 0 until w) {
+            val fine = if ((x / 2 + y / 2) % 2 == 0) 40 else -40
+            val coarse = if ((x / 12 + y / 12) % 2 == 0) 50 else -50
+            val v = (128 + fine + coarse).coerceIn(0, 255)
+            b.setPixel(x, y, Color.rgb(v, (v * 0.9).toInt(), (v * 0.8).toInt()))
+        }
+        return b
+    }
+
     @Test
     fun detailSlidersRender() {
-        val src = card()
+        val src = detailCard()
         listOf(EditParams(clarity = 0.8f), EditParams(texture = -0.6f), EditParams(dehaze = 0.7f), EditParams(dehaze = -0.5f))
             .forEach { p -> assertTrue("$p had no effect", diff(src, Renderer.renderFull(src, p)) > 0.5) }
     }

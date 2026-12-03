@@ -40,7 +40,8 @@ object Geometry {
         val w = src.width
         val h = src.height
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val z = straightenZoom(w.toFloat(), h.toFloat(), angleDeg)
+        // A pixel of extra zoom so smoothed edges never leave a see-through corner.
+        val z = straightenZoom(w.toFloat(), h.toFloat(), angleDeg) * (1f + 2f / minOf(w, h))
         Canvas(out).apply {
             translate(w / 2f, h / 2f)
             rotate(angleDeg)
