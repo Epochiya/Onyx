@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
                             onFinished = { p ->
                                 vm.setPhone(p, finishOnboarding = true)
                                 intro = false
-                                vm.toast("Tuned for ${p.label}")
+                                vm.toast("Tuned for ${p.spoken}")
                             },
                         )
                         false -> if (!granted) PermissionScreen(ask)

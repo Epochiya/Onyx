@@ -51,14 +51,20 @@ enum class PhoneProfile(
         ),
     ),
     OTHER(
-        label = "Other Android phone",
+        label = "None of these",
         modelPrefixes = emptyList(),
         zoomStops = listOf(0.6f, 1f, 3f, 10f),
         usePhysicalLenses = false,
         solveExposurePairs = true,
         rawOnlyOnPhysicalLenses = false,
-        notes = listOf("Onyx uses whatever lenses and controls your phone shares with other apps."),
+        notes = listOf(
+            "No phone-specific fixes yet: Onyx uses the generic setup that works on any Android phone.",
+            "It uses whatever lenses and controls your phone shares with other apps.",
+        ),
     );
+
+    /** How sentences name it: "Galaxy S23", or "your phone" for the generic setup. */
+    val spoken get() = if (this == OTHER) "your phone" else label
 
     companion object {
         /** The model this phone reports itself as, if Onyx knows it. */

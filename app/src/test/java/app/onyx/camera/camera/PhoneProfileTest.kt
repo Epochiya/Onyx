@@ -32,3 +32,12 @@ class PhoneProfileTest {
         assertTrue(5f !in PhoneProfile.GALAXY_S23.zoomStops)
     }
 }
+
+class PhoneProfileWordingTest {
+    @org.junit.Test
+    fun genericSetupReadsNaturally() {
+        org.junit.Assert.assertEquals("None of these", PhoneProfile.OTHER.label)
+        org.junit.Assert.assertEquals("your phone", PhoneProfile.OTHER.spoken)
+        org.junit.Assert.assertEquals("Galaxy S23", PhoneProfile.GALAXY_S23.spoken)
+    }
+}

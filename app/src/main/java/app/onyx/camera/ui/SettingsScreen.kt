@@ -89,7 +89,7 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState, onReplayInt
         Section("PHONE", 0) {
             val current = vm.profileOf(s)
             Segmented(
-                options = PhoneProfile.entries.map { it.label.removePrefix("Galaxy ").replace("Other Android phone", "Other") },
+                options = PhoneProfile.entries.map { if (it == PhoneProfile.OTHER) "None" else it.label.removePrefix("Galaxy ") },
                 selected = current.ordinal,
                 onSelect = { vm.setPhone(PhoneProfile.entries[it], finishOnboarding = true) },
             )

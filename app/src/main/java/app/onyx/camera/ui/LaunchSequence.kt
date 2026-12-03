@@ -231,13 +231,24 @@ fun LaunchSequence(
                     Text("Which phone is this?", color = c.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
                     Text("Onyx tunes itself to each phone's camera.", color = c.textFaint, fontSize = 14.sp)
-                    Spacer(Modifier.height(20.dp))
-                    PhoneProfile.entries.forEachIndexed { i, p ->
+                    Spacer(Modifier.height(18.dp))
+                    // Phones with their own fixes, then a plain "none of these" for everything else.
+                    Text(
+                        "SUPPORTED FIXES", color = c.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.sp, modifier = Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 8.dp),
+                    )
+                    val tuned = PhoneProfile.entries.filter { it != PhoneProfile.OTHER }
+                    tuned.forEachIndexed { i, p ->
                         PhoneCard(p, selected = p == choice, detected = p == detected, index = i) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             choice = p
                         }
                         Spacer(Modifier.height(10.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    PhoneCard(PhoneProfile.OTHER, selected = choice == PhoneProfile.OTHER, detected = false, index = tuned.size) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        choice = PhoneProfile.OTHER
                     }
                     Spacer(Modifier.height(8.dp))
                     RippleButton("Continue") {
@@ -247,7 +258,7 @@ fun LaunchSequence(
                     }
                 }
                 Stage.TUNING, Stage.WAITING -> {
-                    Text("Tuning for ${choice.label}", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Tuning for ${choice.spoken}", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(18.dp))
                     checklist(choice).forEachIndexed { i, item ->
                         CheckItem(item, done = tuning.value >= (i + 1) / 4.2f, index = i)
@@ -431,7 +442,7 @@ private fun PhoneCard(p: PhoneProfile, selected: Boolean, detected: Boolean, ind
                 when (p) {
                     PhoneProfile.GALAXY_S23 -> "0.6× · 1× · 3× lenses"
                     PhoneProfile.GALAXY_S24_ULTRA -> "0.6× · 1× · 3× · 5× lenses"
-                    PhoneProfile.OTHER -> "Onyx adapts to what it finds"
+                    PhoneProfile.OTHER -> "Generic setup · works on any Android phone"
                 },
                 color = c.textFaint, fontSize = 12.sp,
             )
