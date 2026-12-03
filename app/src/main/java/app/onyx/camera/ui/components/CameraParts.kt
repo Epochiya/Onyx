@@ -84,6 +84,7 @@ fun Viewfinder(
     focus: FocusMark?,
     captureKey: Int,
     switchKey: Any?,
+    zoomHint: Float = 1f,
     onTexture: (SurfaceTexture?) -> Unit,
     onTap: (Float, Float) -> Unit,
     onLongPress: () -> Unit,
@@ -95,20 +96,35 @@ fun Viewfinder(
     val shutterDim = remember { Animatable(0f) }
     val gridAlpha by animateFloatAsState(if (grid) 1f else 0f, tween(250), label = "grid")
 
+    // The picture itself moves: it "zooms" toward a longer lens or back out to a wider one,
+    // and gives a small squeeze when the shutter fires.
+    val scale = remember { Animatable(1f) }
+    var lastZoom by remember { mutableFloatStateOf(zoomHint) }
+
     // Lens switch: a quick dip so the cut between cameras reads as one motion.
     LaunchedEffect(switchKey) {
+        val from = if (zoomHint > lastZoom) 0.9f else if (zoomHint < lastZoom) 1.12f else 1f
+        lastZoom = zoomHint
         curtain.snapTo(0.85f)
+        scale.snapTo(from)
         delay(120)
+        launch { scale.animateTo(1f, Motion.gentle()) }
         curtain.animateTo(0f, tween(420))
     }
-    // Shutter: a short blink, like a real shutter closing.
+    // Shutter: a short blink, like a real shutter closing, and a springy squeeze.
     LaunchedEffect(captureKey) {
         if (captureKey == 0) return@LaunchedEffect
+        launch { scale.animateTo(0.965f, tween(70)); scale.animateTo(1f, Motion.bouncy()) }
         shutterDim.snapTo(0.9f)
         shutterDim.animateTo(0f, tween(260))
     }
 
-    Box(modifier.clip(RoundedCornerShape(0.dp)).background(c.viewfinder)) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(0.dp))
+            .background(c.viewfinder)
+            .graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+    ) {
         AndroidView(
             factory = { ctx ->
                 TextureView(ctx).apply {

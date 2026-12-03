@@ -9,8 +9,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * One selectable "lens" in the UI. Usually a physical camera; on phones that only
- * expose a logical camera it can be the same camera at a different zoom ratio.
+ * One selectable "lens" in the UI. It can be:
+ * - a camera the phone lists directly,
+ * - a physical lens hidden inside a logical camera ([physicalId] set), streamed directly, or
+ * - the main camera at a zoom ratio, when nothing better is exposed.
  */
 data class Lens(
     val key: String,
@@ -21,6 +23,7 @@ data class Lens(
     val label: String,
     val supportsRaw: Boolean,
     val physical: Boolean,
+    val physicalId: String? = null,
 ) {
     val title get() = when {
         front -> "Front"
@@ -32,22 +35,33 @@ data class Lens(
 
 object LensCatalog {
 
-    fun discover(manager: CameraManager): List<Lens> {
-        data class Cam(val id: String, val chars: CameraCharacteristics, val equiv: Float)
+    private data class Cam(val id: String, val chars: CameraCharacteristics, val equiv: Float, val physicalOf: String? = null)
 
-        val cams = manager.cameraIdList.mapNotNull { id ->
+    fun discover(manager: CameraManager, profile: PhoneProfile): List<Lens> {
+        val listed = manager.cameraIdList.mapNotNull { id ->
             val c = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: return@mapNotNull null
             Cam(id, c, equivalentFocal(c))
         }
-        val back = cams.filter { it.chars.get(LENS_FACING) == CameraMetadata.LENS_FACING_BACK }
-        val front = cams.firstOrNull { it.chars.get(LENS_FACING) == CameraMetadata.LENS_FACING_FRONT }
+        val back = listed.filter { it.chars.get(LENS_FACING) == CameraMetadata.LENS_FACING_BACK }
+        val front = listed.firstOrNull { it.chars.get(LENS_FACING) == CameraMetadata.LENS_FACING_FRONT }
+
+        // Physical lenses hidden inside a logical back camera (Samsung does this).
+        val hidden = if (!profile.usePhysicalLenses) emptyList() else back
+            .filter { isLogical(it.chars) }
+            .flatMap { logical ->
+                logical.chars.physicalCameraIds.mapNotNull { pid ->
+                    val pc = runCatching { manager.getCameraCharacteristics(pid) }.getOrNull() ?: return@mapNotNull null
+                    if (pc.get(LENS_FACING) != CameraMetadata.LENS_FACING_BACK) return@mapNotNull null
+                    Cam(logical.id, pc, equivalentFocal(pc), physicalOf = pid)
+                }
+            }
 
         val result = mutableListOf<Lens>()
         if (back.isNotEmpty()) {
-            // The main lens is the one closest to a ~24-26mm equivalent.
             val main = back.minBy { abs(it.equiv - 25f) }
             val seen = mutableSetOf<Int>()
-            for (cam in back.sortedBy { it.equiv }) {
+            // Listed cameras first, then hidden physical lenses for anything still missing.
+            for (cam in back.sortedBy { it.equiv } + hidden.sortedBy { it.equiv }) {
                 val m = cam.equiv / main.equiv
                 val bucket = (m * 10).roundToInt()
                 if (!seen.add(bucket)) continue
@@ -60,13 +74,14 @@ object LensCatalog {
                     label = label(m),
                     supportsRaw = supportsRaw(cam.chars),
                     physical = true,
+                    physicalId = cam.physicalOf,
                 )
             }
-            // Fill gaps with the main camera's zoom ratio (Samsung often hides
-            // physical lenses behind one logical camera).
+            // Fill the phone's remaining zoom steps with the main camera's zoom ratio.
             val range = main.chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
             if (range != null) {
-                for (target in listOf(0.6f, 3f, 10f)) {
+                for (target in profile.zoomStops) {
+                    if (abs(target - 1f) < 0.05f) continue
                     val z = if (target < 1f) range.lower else target
                     if (z < range.lower || z > range.upper) continue
                     if (target < 1f && range.lower > 0.95f) continue
@@ -78,7 +93,7 @@ object LensCatalog {
                         multiplier = z,
                         zoomRatio = z,
                         label = label(z),
-                        supportsRaw = supportsRaw(main.chars),
+                        supportsRaw = supportsRaw(main.chars) && !profile.rawOnlyOnPhysicalLenses,
                         physical = false,
                     )
                 }
@@ -91,7 +106,11 @@ object LensCatalog {
         return result
     }
 
-    private fun label(m: Float): String = when {
+    private fun isLogical(c: CameraCharacteristics) =
+        c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+
+    fun label(m: Float): String = when {
         abs(m - 1f) < 0.1f -> "1"
         m < 1f -> String.format(java.util.Locale.US, "%.1f", m).removePrefix("0")
         abs(m - m.roundToInt()) < 0.15f -> m.roundToInt().toString()

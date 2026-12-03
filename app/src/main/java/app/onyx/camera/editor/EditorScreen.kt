@@ -13,6 +13,19 @@ import androidx.compose.material.icons.outlined.Texture
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -102,6 +115,7 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
     val c = LocalOnyx.current
     BackHandler(onBack = onClose)
     var comparing by remember { mutableStateOf(false) }
+    var panelOpen by remember { mutableStateOf(true) }
     val p = state.params
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.open(uri)
@@ -149,7 +163,7 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                 state.tool == Tool.CROP -> CropView(state.preview, p.crop, { vm.preview(p.copy(crop = it)) }, { vm.commit() })
                 else -> {
                     val shaped = remember(state.preview, p.crop) { Geometry.apply(state.preview, p.crop) }
-                    PhotoPreview(shaped, if (comparing) null else p, state.cube, onHold = { comparing = it })
+                    PhotoPreview(shaped, if (comparing) null else p, state.cube, comparing)
                 }
             }
             EditorToast(state.message, vm::dismissMessage, Modifier.align(Alignment.TopCenter))
@@ -164,6 +178,21 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                 .background(c.surface)
                 .navigationBarsPadding(),
         ) {
+            // Handle: tap to hide or show the panel and give the photo the room.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(22.dp)
+                    .springClick(if (panelOpen) "Hide panel" else "Show panel", haptic = true) { panelOpen = !panelOpen },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.size(width = 40.dp, height = 4.dp).clip(RoundedCornerShape(4.dp)).background(c.line))
+            }
+            AnimatedVisibility(
+                visible = panelOpen,
+                enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade(200)),
+                exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
+            ) {
             AnimatedContent(
                 targetState = state.tool,
                 transitionSpec = {
@@ -172,7 +201,7 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                         (slideOutHorizontally(Motion.sheet) { -it / 4 * dir } + fadeOut(Motion.fade(120)))
                 },
                 label = "panel",
-                modifier = Modifier.fillMaxWidth().height(292.dp),
+                modifier = Modifier.fillMaxWidth().height(278.dp),
             ) { tool ->
                 Column(
                     Modifier
@@ -194,7 +223,11 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                     }
                 }
             }
-            ToolBar(state.tool, vm::setTool)
+            }
+            ToolBar(state.tool, highlight = panelOpen) { t ->
+                // Tapping the open tool hides the panel; any other tool opens it.
+                if (t == state.tool) panelOpen = !panelOpen else { vm.setTool(t); panelOpen = true }
+            }
         }
     }
 }
@@ -210,35 +243,132 @@ private fun CenterNote(text: String) {
     Text(text, color = LocalOnyx.current.textFaint, fontSize = 14.sp, textAlign = TextAlign.Center)
 }
 
-/** The photo, fitted, with the edit applied live on the GPU. */
+/**
+ * The photo with the edit applied live on the GPU. Pinch to zoom (up to 8×) and drag to move;
+ * double-tap jumps to 2.5× at that spot and back. Only the visible part is drawn and shaded,
+ * so a zoomed view stays sharp.
+ */
 @Composable
-private fun PhotoPreview(bitmap: Bitmap, params: EditParams?, cube: GpuCube?, onHold: (Boolean) -> Unit) {
+private fun PhotoPreview(bitmap: Bitmap, params: EditParams?, cube: GpuCube?, comparing: Boolean) {
+    val c = LocalOnyx.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     var px by remember { mutableStateOf(IntSize.Zero) }
     val image = remember(bitmap) { bitmap.asImageBitmap() }
+    // Zoom state in "fit" pixels: the photo's size when it just fits the box.
+    var zoom by remember(bitmap) { mutableFloatStateOf(1f) }
+    var origin by remember(bitmap) { mutableStateOf(Offset.Zero) }
+    val zoomAnim = remember(bitmap) { Animatable(0f) }
+
+    fun clampOrigin(o: Offset, z: Float): Offset {
+        val maxX = px.width * (1f - 1f / z)
+        val maxY = px.height * (1f - 1f / z)
+        return Offset(o.x.coerceIn(0f, maxX.coerceAtLeast(0f)), o.y.coerceIn(0f, maxY.coerceAtLeast(0f)))
+    }
+
+    /** Zoom to [target] keeping the photo point under [focus] (screen px) still. */
+    fun zoomAround(focus: Offset, target: Float, from: Float = zoom, fromOrigin: Offset = origin): Offset {
+        val point = fromOrigin + focus / from
+        return clampOrigin(point - focus / target, target)
+    }
+
     val lut = remember(params?.curves) {
         if (params != null && Build.VERSION.SDK_INT >= 33 && Renderer.hasCurves(params)) Renderer.buildLut(params) else null
     }
-    val effect = remember(params, px, lut, cube) {
+    val effect = remember(params, px, lut, cube, zoom, origin) {
         if (params == null || params.isShaderIdentity || px == IntSize.Zero || Build.VERSION.SDK_INT < 33) null
-        else Renderer.effect(params, px.width.toFloat(), px.height.toFloat(), lut, cube).asComposeRenderEffect()
+        else Renderer.effect(
+            params, px.width.toFloat(), px.height.toFloat(), lut, cube, ZoomView(origin.x, origin.y, zoom),
+        ).asComposeRenderEffect()
     }
+
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val ratio = bitmap.width.toFloat() / bitmap.height
         val boxRatio = constraints.maxWidth.toFloat() / constraints.maxHeight.coerceAtLeast(1)
         val (w, h) = if (ratio > boxRatio) maxWidth to maxWidth / ratio else maxHeight * ratio to maxHeight
-        Image(
-            image, "Photo being edited",
-            contentScale = ContentScale.FillBounds,
-            modifier = Modifier
-                .size(w, h)
-                .clip(RoundedCornerShape(14.dp))
-                .onSizeChanged { px = it }
-                .graphicsLayer { renderEffect = effect }
-                .pointerInput(Unit) {
-                    detectTapGestures(onPress = { onHold(true); tryAwaitRelease(); onHold(false) })
-                },
-        )
+        Box(Modifier.size(w, h)) {
+            Canvas(
+                Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .onSizeChanged { px = it }
+                    .graphicsLayer { renderEffect = effect }
+                    .semantics { contentDescription = "Photo being edited. Pinch to zoom, double-tap to zoom in or out." }
+                    .pointerInput(bitmap) {
+                        detectTapGestures(onDoubleTap = { p ->
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            val startZ = zoom
+                            val startO = origin
+                            val target = if (zoom > 1.05f) 1f else 2.5f
+                            val endO = zoomAround(p, target, startZ, startO)
+                            scope.launch {
+                                zoomAnim.snapTo(0f)
+                                zoomAnim.animateTo(1f, Motion.gentle()) {
+                                    val t = value
+                                    zoom = startZ + (target - startZ) * t
+                                    origin = clampOrigin(startO + (endO - startO) * t, zoom)
+                                }
+                            }
+                        })
+                    }
+                    .pointerInput(bitmap) {
+                        detectTransformGestures { centroid, pan, zoomChange, _ ->
+                            val next = (zoom * zoomChange).coerceIn(1f, 8f)
+                            val o = zoomAround(centroid, next) - pan / next
+                            zoom = next
+                            origin = clampOrigin(o, next)
+                        }
+                    },
+            ) {
+                // Draw only the visible part of the photo, at screen resolution.
+                val k = bitmap.width / size.width
+                val src = IntOffset((origin.x * k).roundToInt(), (origin.y * k).roundToInt())
+                val srcSize = IntSize(
+                    (size.width / zoom * k).roundToInt().coerceIn(1, bitmap.width - src.x),
+                    (size.height / zoom * k).roundToInt().coerceIn(1, bitmap.height - src.y),
+                )
+                drawImage(
+                    image, srcOffset = src, srcSize = srcSize,
+                    dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                    filterQuality = FilterQuality.High,
+                )
+            }
+            // Labels: what you're seeing.
+            Row(
+                Modifier.align(Alignment.TopStart).padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AnimatedVisibility(comparing, enter = fadeIn(Motion.fade(120)), exit = fadeOut(Motion.fade(180))) {
+                    PhotoBadge("Before", c.accent, c.onAccent)
+                }
+                AnimatedVisibility(zoom > 1.01f, enter = fadeIn(Motion.fade(120)), exit = fadeOut(Motion.fade(180))) {
+                    Box(Modifier.springClick("Zoom ${"%.1f".format(zoom)}×. Tap to fit") {
+                        val startZ = zoom; val startO = origin
+                        scope.launch {
+                            zoomAnim.snapTo(0f)
+                            zoomAnim.animateTo(1f, Motion.gentle()) {
+                                zoom = startZ + (1f - startZ) * value
+                                origin = clampOrigin(startO * (1f - value), zoom)
+                            }
+                        }
+                    }) {
+                        PhotoBadge("${"%.1f".format(zoom)}×  Fit", Color(0xB3000000), Color.White)
+                    }
+                }
+            }
+        }
     }
+}
+
+@Composable
+private fun PhotoBadge(text: String, bg: Color, fg: Color) {
+    Text(
+        text, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    )
 }
 
 // ---------------- panels ----------------
@@ -564,7 +694,7 @@ private val Tool.icon: ImageVector
     }
 
 @Composable
-private fun ToolBar(selected: Tool, onSelect: (Tool) -> Unit) {
+private fun ToolBar(selected: Tool, highlight: Boolean, onSelect: (Tool) -> Unit) {
     val c = LocalOnyx.current
     Row(
         Modifier
@@ -575,7 +705,7 @@ private fun ToolBar(selected: Tool, onSelect: (Tool) -> Unit) {
     ) {
         Tool.entries.forEach { t ->
             val on = t == selected
-            val bg by animateColorAsState(if (on) c.surface2 else Color.Transparent, Motion.snappy(), label = "toolBg")
+            val bg by animateColorAsState(if (on && highlight) c.surface2 else Color.Transparent, Motion.snappy(), label = "toolBg")
             val fg by animateColorAsState(if (on) c.accent else c.textFaint, Motion.snappy(), label = "toolFg")
             val lift by animateFloatAsState(if (on) -3f else 0f, Motion.bouncy(), label = "toolLift")
             Column(

@@ -51,6 +51,8 @@ import app.onyx.camera.editor.EditorViewModel
 import app.onyx.camera.ui.CameraScreen
 import app.onyx.camera.ui.CameraViewModel
 import app.onyx.camera.ui.Screen
+import app.onyx.camera.ui.LaunchSequence
+import androidx.compose.runtime.saveable.rememberSaveable
 import app.onyx.camera.ui.SettingsScreen
 import app.onyx.camera.ui.components.Pill
 import app.onyx.camera.ui.theme.LocalOnyx
@@ -82,16 +84,44 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf(ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                 }
                 val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-                LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+                val ask = { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+                // The launch sequence plays once, on first launch; decided when settings load.
+                var intro by rememberSaveable { mutableStateOf<Boolean?>(null) }
+                LaunchedEffect(settings != null) {
+                    if (settings != null && intro == null) {
+                        intro = !s.onboarded
+                        if (!s.onboarded) return@LaunchedEffect
+                        ask()
+                    }
+                }
 
-                if (!granted) PermissionScreen { launcher.launch(Manifest.permission.CAMERA) }
-                else if (settings != null) App(s)
+                Box(Modifier.fillMaxSize().background(LocalOnyx.current.bg)) {
+                    if (granted && settings != null) App(s, controlsIn = intro == false, onReplayIntro = { vm.show(Screen.CAMERA); intro = true })
+                    when (intro) {
+                        true -> LaunchSequence(
+                            cameraReady = granted,
+                            onChosen = { vm.setPhone(it, finishOnboarding = false) },
+                            onAskPermission = ask,
+                            onSkip = {
+                                vm.setPhone(vm.profileOf(s), finishOnboarding = true)
+                                intro = false
+                            },
+                            onFinished = { p ->
+                                vm.setPhone(p, finishOnboarding = true)
+                                intro = false
+                                vm.toast("Tuned for ${p.label}")
+                            },
+                        )
+                        false -> if (!granted) PermissionScreen(ask)
+                        null -> {}
+                    }
+                }
             }
         }
     }
 
     @Composable
-    private fun App(s: AppSettings) {
+    private fun App(s: AppSettings, controlsIn: Boolean, onReplayIntro: () -> Unit) {
         val ui by vm.ui.collectAsStateWithLifecycle()
         val readout by vm.readout.collectAsStateWithLifecycle()
         val editorState by editor.state.collectAsStateWithLifecycle()
@@ -102,14 +132,14 @@ class MainActivity : ComponentActivity() {
 
         Box(Modifier.fillMaxSize().background(LocalOnyx.current.bg)) {
             Box(Modifier.graphicsLayer { scaleX = depth; scaleY = depth; alpha = 0.4f + 0.6f * ((depth - 0.94f) / 0.06f) }) {
-                CameraScreen(vm, s, ui, readout, onOpenPhoto = ::openLastPhoto)
+                CameraScreen(vm, s, ui, readout, controlsIn = controlsIn, onOpenPhoto = ::openLastPhoto)
             }
             AnimatedVisibility(
                 visible = inSettings,
                 enter = slideInHorizontally(Motion.sheet) { it } + fadeIn(Motion.fade()),
                 exit = slideOutHorizontally(Motion.sheet) { it } + fadeOut(Motion.fade()),
             ) {
-                SettingsScreen(vm, s, ui)
+                SettingsScreen(vm, s, ui, onReplayIntro)
             }
             // The editor grows out of the thumbnail in the bottom-left corner.
             AnimatedVisibility(

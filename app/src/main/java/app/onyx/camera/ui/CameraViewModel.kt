@@ -11,6 +11,7 @@ import app.onyx.camera.camera.ControlKind
 import app.onyx.camera.camera.ControlRanges
 import app.onyx.camera.camera.Lens
 import app.onyx.camera.camera.ManualControls
+import app.onyx.camera.camera.PhoneProfile
 import app.onyx.camera.camera.Saver
 import app.onyx.camera.data.AppSettings
 import app.onyx.camera.data.CaptureMode
@@ -76,19 +77,40 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** Device rotation in degrees, fed by the activity's orientation listener. */
     @Volatile var deviceOrientation = 0
 
+    /** The phone profile in use: the one picked at first launch, else detected, else generic. */
+    fun profileOf(s: AppSettings) =
+        PhoneProfile.entries.firstOrNull { it.name == s.phone } ?: PhoneProfile.detect() ?: PhoneProfile.OTHER
+
+    private suspend fun loadLenses(s: AppSettings) {
+        engine.profile = profileOf(s)
+        val lenses = withContext(Dispatchers.Default) { engine.lenses }
+        val back = lenses.filter { !it.front }
+        val last = if (s.resume) s.lastLens else null
+        val front = last == "front" && lenses.any { it.front }
+        val idx = back.indexOfFirst { it.key == last }.takeIf { it >= 0 }
+            ?: back.indexOfFirst { kotlin.math.abs(it.multiplier - 1f) < 0.1f }.coerceAtLeast(0)
+        val mode = if (s.resume) s.lastMode else CaptureMode.PHOTO
+        _ui.update {
+            it.copy(lenses = lenses, backIndex = idx, front = front, mode = mode, sheetOpen = mode == CaptureMode.PRO)
+        }
+        startedKey = null
+    }
+
+    /** Called when the launch sequence (or Settings) picks a phone. */
+    fun setPhone(p: PhoneProfile, finishOnboarding: Boolean) {
+        viewModelScope.launch {
+            repo.update { it.copy(phone = p.name, onboarded = it.onboarded || finishOnboarding) }
+            val s = settings.filterNotNull().first { it.phone == p.name }
+            camLock.withLock { engine.stop() }
+            loadLenses(s)
+            sync()
+        }
+    }
+
     init {
         viewModelScope.launch {
             val s = settings.filterNotNull().first()
-            val lenses = withContext(Dispatchers.Default) { engine.lenses }
-            val back = lenses.filter { !it.front }
-            val last = if (s.resume) s.lastLens else null
-            val front = last == "front" && lenses.any { it.front }
-            val idx = back.indexOfFirst { it.key == last }.takeIf { it >= 0 }
-                ?: back.indexOfFirst { kotlin.math.abs(it.multiplier - 1f) < 0.1f }.coerceAtLeast(0)
-            val mode = if (s.resume) s.lastMode else CaptureMode.PHOTO
-            _ui.update {
-                it.copy(lenses = lenses, backIndex = idx, front = front, mode = mode, sheetOpen = mode == CaptureMode.PRO)
-            }
+            loadLenses(s)
             initialised = true
             sync()
             val latest = withContext(Dispatchers.IO) { saver.latest() }
@@ -128,13 +150,15 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 val key = "${lens.key}|${lens.cameraId}|${s.format}"
                 val proc = s.processingFor(lens.key)
                 val manual = state.mode == CaptureMode.PRO
+                // PHOTO is fully automatic: manual values only apply in PRO.
+                val ctl = if (manual) state.controls else ManualControls()
                 try {
                     if (key != startedKey) {
-                        engine.start(lens, tex, s.format, proc, state.controls, manual)
+                        engine.start(lens, tex, s.format, proc, ctl, manual)
                         startedKey = key
                         _ui.update { it.copy(ranges = engine.ranges(), rawActive = engine.rawActive) }
                     } else {
-                        engine.update(proc, state.controls, manual)
+                        engine.update(proc, ctl, manual)
                     }
                 } catch (e: Exception) {
                     startedKey = null
@@ -172,16 +196,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         sync()
     }
 
-    fun toggleSheet() = _ui.update { it.copy(sheetOpen = !it.sheetOpen) }
+    /** The Advanced sheet exists only in PRO. */
+    fun toggleSheet() = _ui.update { if (it.mode == CaptureMode.PRO) it.copy(sheetOpen = !it.sheetOpen) else it }
 
+    /** Manual controls live in PRO; picking one there opens its dial. */
     fun openControl(kind: ControlKind) {
-        _ui.update {
-            // Manual dials only bite in PRO, so picking one switches to it (EV works anywhere).
-            val mode = if (kind != ControlKind.EV) CaptureMode.PRO else it.mode
-            it.copy(active = kind, sheetOpen = true, mode = mode)
-        }
-        if (kind != ControlKind.EV) viewModelScope.launch { repo.update { it.copy(lastMode = CaptureMode.PRO) } }
-        sync()
+        if (_ui.value.mode != CaptureMode.PRO) return
+        _ui.update { it.copy(active = kind, sheetOpen = true) }
     }
 
     fun setControl(kind: ControlKind, index: Int) {

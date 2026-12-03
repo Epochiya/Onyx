@@ -17,6 +17,9 @@ import androidx.annotation.RequiresApi
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** A zoomed preview: the drawn area starts at ([x], [y]) in photo units, magnified by [zoom]. */
+data class ZoomView(val x: Float, val y: Float, val zoom: Float)
+
 /** An imported LUT ready for the GPU. */
 class GpuCube(val name: String, val size: Int, val bitmap: Bitmap) {
     companion object {
@@ -34,7 +37,10 @@ object Renderer {
     private const val SHADER = """
 uniform shader image;
 uniform shader curves;
-uniform float2 size;
+uniform float2 size;   // the whole photo, in the same units as origin
+uniform float2 layer;  // the drawn area, in layer pixels
+uniform float2 origin; // where the drawn area starts within the photo
+uniform float zoom;    // layer pixels per photo unit
 uniform float exposure;
 uniform float contrast;
 uniform float highlights;
@@ -70,8 +76,8 @@ float ringBlur(float2 pos, float r) {
     for (int i = 0; i < 12; i++) {
         float a = float(i) * 0.5235988;
         float2 o = float2(cos(a), sin(a)) * r;
-        s += luma(float3(image.eval(clamp(pos + o, float2(0.5), size - 0.5)).rgb));
-        s += luma(float3(image.eval(clamp(pos + o * 0.5, float2(0.5), size - 0.5)).rgb));
+        s += luma(float3(image.eval(clamp(pos + o, float2(0.5), layer - 0.5)).rgb));
+        s += luma(float3(image.eval(clamp(pos + o * 0.5, float2(0.5), layer - 0.5)).rgb));
     }
     return s / 24.0;
 }
@@ -147,7 +153,7 @@ half4 main(float2 pos) {
     c = clamp(0.5 + (clamp(c, 0.0, 1.5) - 0.5) * k, 0.0, 1.0);
 
     // Detail: local contrast from the original's luminance at two scales.
-    float edge = max(size.x, size.y);
+    float edge = max(size.x, size.y) * zoom;
     if (clarity != 0.0 || dehaze != 0.0) {
         float lo = luma(float3(src.rgb));
         float wide = ringBlur(pos, edge * 0.018);
@@ -216,14 +222,15 @@ half4 main(float2 pos) {
     }
 
     // Vignette (negative darkens, positive lightens).
-    float2 uv = pos / size;
+    float2 ip = origin + pos / zoom;
+    float2 uv = ip / size;
     float2 d = (uv - 0.5) * float2(size.x / max(size.x, size.y), size.y / max(size.x, size.y)) * 2.0;
     float v = smoothstep(0.35, 1.25, length(d));
     c = vignette < 0.0 ? c * (1.0 + vignette * v) : mix(c, float3(1.0), vignette * v * 0.6);
 
     // Film grain, sized relative to the image so it looks the same in preview and export.
     if (grain > 0.0) {
-        float2 g = floor(pos / max(size.x, size.y) * 1400.0);
+        float2 g = floor(ip / max(size.x, size.y) * 1400.0);
         float n = hash(g) - 0.5;
         c += n * grain * 0.18 * (1.0 - abs(luma(c) - 0.5));
     }
@@ -251,9 +258,19 @@ half4 main(float2 pos) {
 
     private val emptyCube: Bitmap by lazy { Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888) }
 
-    fun shader(p: EditParams, width: Float, height: Float, lut: Bitmap?, cube: GpuCube? = null): RuntimeShader {
+    /**
+     * [width]×[height] is the whole photo. When the preview is zoomed, [view] says which part
+     * is drawn, so vignette, grain and detail stay anchored to the photo, not the screen.
+     */
+    fun shader(
+        p: EditParams, width: Float, height: Float, lut: Bitmap?, cube: GpuCube? = null, view: ZoomView? = null,
+    ): RuntimeShader {
         val s = RuntimeShader(SHADER)
+        val v = view ?: ZoomView(0f, 0f, 1f)
         s.setFloatUniform("size", width, height)
+        s.setFloatUniform("layer", width, height)
+        s.setFloatUniform("origin", v.x, v.y)
+        s.setFloatUniform("zoom", v.zoom)
         s.setFloatUniform("exposure", p.exposure)
         s.setFloatUniform("contrast", p.contrast)
         s.setFloatUniform("highlights", p.highlights)
@@ -295,8 +312,9 @@ half4 main(float2 pos) {
         return s
     }
 
-    fun effect(p: EditParams, width: Float, height: Float, lut: Bitmap?, cube: GpuCube? = null): RenderEffect =
-        RenderEffect.createRuntimeShaderEffect(shader(p, width, height, lut, cube), "image")
+    fun effect(
+        p: EditParams, width: Float, height: Float, lut: Bitmap?, cube: GpuCube? = null, view: ZoomView? = null,
+    ): RenderEffect = RenderEffect.createRuntimeShaderEffect(shader(p, width, height, lut, cube, view), "image")
 
     private fun wheelUniform(s: RuntimeShader, name: String, w: Wheel) {
         val rad = Math.toRadians(w.hue.toDouble())

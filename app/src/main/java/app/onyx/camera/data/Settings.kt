@@ -61,6 +61,9 @@ data class AppSettings(
     val lastLens: String? = null,
     val lastMode: CaptureMode = CaptureMode.PHOTO,
     val processing: Map<String, Processing> = emptyMap(),
+    /** Chosen in the launch sequence; null until then. */
+    val phone: String? = null,
+    val onboarded: Boolean = false,
 ) {
     fun processingFor(lensKey: String) = processing[lensKey] ?: Processing()
 }
@@ -79,6 +82,8 @@ class SettingsRepository(private val context: Context) {
         val lastLens = stringPreferencesKey("last_lens")
         val lastMode = stringPreferencesKey("last_mode")
         val processing = stringPreferencesKey("processing")
+        val phone = stringPreferencesKey("phone")
+        val onboarded = booleanPreferencesKey("onboarded")
     }
 
     val settings: Flow<AppSettings> = context.store.data.map { it.toSettings() }
@@ -93,6 +98,8 @@ class SettingsRepository(private val context: Context) {
         lastLens = this[K.lastLens],
         lastMode = enum(K.lastMode, CaptureMode.PHOTO),
         processing = decodeProcessing(this[K.processing]),
+        phone = this[K.phone],
+        onboarded = this[K.onboarded] ?: false,
     )
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
@@ -107,6 +114,8 @@ class SettingsRepository(private val context: Context) {
             n.lastLens?.let { p[K.lastLens] = it } ?: p.remove(K.lastLens)
             p[K.lastMode] = n.lastMode.name
             p[K.processing] = encodeProcessing(n.processing)
+            n.phone?.let { p[K.phone] = it } ?: p.remove(K.phone)
+            p[K.onboarded] = n.onboarded
         }
     }
 

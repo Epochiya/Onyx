@@ -3,12 +3,21 @@ package app.onyx.camera.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,11 +81,25 @@ fun CameraScreen(
     s: AppSettings,
     ui: UiState,
     readout: Readout,
+    controlsIn: Boolean = true,
     onOpenPhoto: () -> Unit,
 ) {
     val c = LocalOnyx.current
     val lens = ui.lens
     val proc = lens?.let { s.processingFor(it.key) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+
+    // Controls spring into place: top bar drops in, bottom controls rise, slightly staggered.
+    val topIn = remember { Animatable(0f) }
+    val bottomIn = remember { Animatable(0f) }
+    LaunchedEffect(controlsIn) {
+        if (!controlsIn) return@LaunchedEffect
+        launch { topIn.animateTo(1f, Motion.bouncy()) }
+        delay(90)
+        bottomIn.animateTo(1f, Motion.bouncy())
+    }
+    val topShift = with(density) { -48.dp.toPx() }
+    val bottomShift = with(density) { 90.dp.toPx() }
 
     Column(
         Modifier
@@ -86,6 +109,7 @@ fun CameraScreen(
         // ---- top bar ----
         Row(
             Modifier
+                .graphicsLayer { translationY = (1f - topIn.value) * topShift; alpha = topIn.value.coerceIn(0f, 1f) }
                 .statusBarsPadding()
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -96,11 +120,15 @@ fun CameraScreen(
             IconChip(Icons.Outlined.Grid3x3, "Grid", active = s.grid) { vm.updateSettings { it.copy(grid = !it.grid) } }
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                when {
-                    s.format.wantsRaw && lens != null && !ui.rawActive -> Badge("NO RAW · JPEG", warn = true)
-                    else -> Badge(s.format.badge, highlight = true)
+                // Badges slide to their new text instead of snapping.
+                val formatBadge = if (s.format.wantsRaw && lens != null && !ui.rawActive) "NO RAW · JPEG" else s.format.badge
+                AnimatedContent(formatBadge, transitionSpec = { slideInVertically(Motion.snappy()) { it } + fadeIn() togetherWith slideOutVertically(Motion.snappy()) { -it } + fadeOut() }, label = "fmt") { t ->
+                    Badge(t, highlight = t != "NO RAW · JPEG", warn = t == "NO RAW · JPEG")
                 }
-                if (proc == null || proc.isPure) Badge("AI OFF") else Badge("PROC ON", warn = true)
+                val pure = proc == null || proc.isPure
+                AnimatedContent(pure, transitionSpec = { slideInVertically(Motion.snappy()) { it } + fadeIn() togetherWith slideOutVertically(Motion.snappy()) { -it } + fadeOut() }, label = "proc") { p ->
+                    if (p) Badge("AI OFF") else Badge("PROC ON", warn = true)
+                }
             }
         }
 
@@ -112,6 +140,7 @@ fun CameraScreen(
                 focus = ui.focus,
                 captureKey = ui.captureCount,
                 switchKey = lens?.key,
+                zoomHint = lens?.multiplier ?: 1f,
                 onTexture = vm::onTexture,
                 onTap = vm::tapFocus,
                 onLongPress = vm::clearFocus,
@@ -122,6 +151,7 @@ fun CameraScreen(
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
+                    .graphicsLayer { translationY = (1f - bottomIn.value) * bottomShift; alpha = bottomIn.value.coerceIn(0f, 1f) }
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -130,7 +160,7 @@ fun CameraScreen(
                     Spacer(Modifier.height(10.dp))
                 }
                 AnimatedVisibility(
-                    visible = ui.sheetOpen,
+                    visible = ui.sheetOpen && ui.mode == CaptureMode.PRO,
                     enter = slideInVertically(Motion.sheet) { it } + fadeIn(Motion.fade()),
                     exit = slideOutVertically(Motion.sheet) { it } + fadeOut(Motion.fade()),
                 ) {
@@ -141,7 +171,14 @@ fun CameraScreen(
                         .fillMaxWidth()
                         .background(Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg, c.bg), startY = 0f, endY = 40f)),
                 ) {
-                    QuickStrip(vm, ui, proc?.noise ?: Level.OFF, proc?.sharpen ?: Level.OFF)
+                    // PHOTO is point-and-shoot; the manual strip belongs to PRO.
+                    AnimatedVisibility(
+                        visible = ui.mode == CaptureMode.PRO,
+                        enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade()),
+                        exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
+                    ) {
+                        QuickStrip(vm, ui, proc?.noise ?: Level.OFF, proc?.sharpen ?: Level.OFF)
+                    }
                     ModeRow(CaptureMode.entries.map { it.label }, ui.mode.ordinal, vm::setMode)
                 }
             }
@@ -152,6 +189,7 @@ fun CameraScreen(
         // ---- shutter row ----
         Row(
             Modifier
+                .graphicsLayer { translationY = (1f - bottomIn.value) * bottomShift; alpha = bottomIn.value.coerceIn(0f, 1f) }
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .padding(start = 36.dp, end = 36.dp, top = 6.dp, bottom = 14.dp),
@@ -217,10 +255,15 @@ private fun QuickStrip(vm: CameraViewModel, ui: UiState, noise: Level, sharpen: 
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Pill("NR ${noise.label}", filled = false, onClick = vm::cycleNoise)
-        Pill("Sharp ${sharpen.label}", onClick = vm::cycleSharpen)
-        Pill("EV $ev") { vm.openControl(ControlKind.EV) }
-        Spacer(Modifier.weight(1f))
+        // On narrow phones these scroll sideways instead of squeezing Advanced.
+        Row(
+            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Pill("NR ${noise.label}", filled = false, onClick = vm::cycleNoise)
+            Pill("Sharp ${sharpen.label}", onClick = vm::cycleSharpen)
+            Pill("EV $ev") { vm.openControl(ControlKind.EV) }
+        }
         Pill(if (ui.sheetOpen) "Close" else "Advanced", filled = !ui.sheetOpen, icon = Icons.Outlined.Tune, onClick = vm::toggleSheet)
     }
 }

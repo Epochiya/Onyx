@@ -43,7 +43,7 @@ import kotlin.math.abs
 /** What one shutter press produced, still in memory. The caller saves and then closes it. */
 class CaptureBundle(
     val characteristics: CameraCharacteristics,
-    val result: TotalCaptureResult,
+    val result: CaptureResult,
     val jpeg: ByteArray?,
     val raw: Image?,
     val orientation: Int,
@@ -64,7 +64,20 @@ class CameraEngine(context: Context) {
     private val dispatcher = handler.asCoroutineDispatcher()
     private val executor = Executor { handler.post(it) }
 
-    val lenses: List<Lens> by lazy { LensCatalog.discover(manager) }
+    /** Per-phone tuning; set before [lenses] is first read. */
+    @Volatile var profile: PhoneProfile = PhoneProfile.OTHER
+
+    private var lensCache: Pair<PhoneProfile, List<Lens>>? = null
+    val lenses: List<Lens>
+        get() = lensCache?.takeIf { it.first == profile }?.second
+            ?: LensCatalog.discover(manager, profile).also { lensCache = profile to it }
+
+    /** Camera characteristics used for stream sizes, ranges and DNGs (the physical lens if streaming one). */
+    private var streamChars: CameraCharacteristics? = null
+    /** Physical lens being streamed, or null. */
+    private var physicalId: String? = null
+    /** Zoom ratio actually applied (falls back to the lens multiplier if a physical stream is refused). */
+    private var zoom = 1f
 
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -111,13 +124,36 @@ class CameraEngine(context: Context) {
         this@CameraEngine.manual = manual
         focusPoint = null
 
-        val c = manager.getCameraCharacteristics(lens.cameraId)
-        chars = c
+        val logical = manager.getCameraCharacteristics(lens.cameraId)
+        chars = logical
+        val dev = openDevice(lens.cameraId)
+        device = dev
+
+        // Try streaming straight from a hidden physical lens; if the phone refuses,
+        // fall back to the main camera at the same zoom ratio.
+        val pid = lens.physicalId
+        val opened = pid != null && runCatching { configure(dev, texture, lens, format, pid) }.isSuccess
+        if (!opened) {
+            if (pid != null) closeStreams()
+            configure(dev, texture, lens, format, null)
+        }
+        repeat()
+    }
+
+    /** Sets up readers and the session, streaming from [pid] when given. Throws if refused. */
+    private suspend fun configure(dev: CameraDevice, texture: SurfaceTexture, lens: Lens, format: PhotoFormat, pid: String?) {
+        val c = if (pid != null) manager.getCameraCharacteristics(pid) else chars!!
+        streamChars = c
+        physicalId = pid
+        val zr = chars?.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        val wanted = if (pid != null) 1f else if (lens.physicalId != null) lens.multiplier else lens.zoomRatio
+        zoom = zr?.let { wanted.coerceIn(it.lower, it.upper) } ?: 1f
         ranges = ControlRanges(c)
         val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: error("No stream map")
 
         val jpegSize = pick43(map.getOutputSizes(ImageFormat.JPEG).toList(), Int.MAX_VALUE)
-        val rawSizes = if (lens.supportsRaw && format.wantsRaw) map.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList() else null
+        val rawAllowed = lens.supportsRaw && format.wantsRaw && (pid != null || lens.physicalId == null)
+        val rawSizes = if (rawAllowed) map.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList() else null
         val rawSize = rawSizes?.maxByOrNull { it.width.toLong() * it.height }
         val previewSize = pick43(map.getOutputSizes(SurfaceTexture::class.java).toList(), 1440)
 
@@ -130,13 +166,21 @@ class CameraEngine(context: Context) {
         rawReader = rawSize?.let { ImageReader.newInstance(it.width, it.height, ImageFormat.RAW_SENSOR, 2) }
         rawActive = rawReader != null
 
-        val dev = openDevice(lens.cameraId)
-        device = dev
-
         val outputs = listOfNotNull(previewSurface, jpegReader?.surface, rawReader?.surface)
-        session = createSession(dev, outputs)
-        repeat()
+        session = createSession(dev, outputs, pid)
     }
+
+    private fun closeStreams() {
+        runCatching { session?.close() }
+        runCatching { jpegReader?.close() }
+        runCatching { rawReader?.close() }
+        runCatching { preview?.release() }
+        session = null; jpegReader = null; rawReader = null; preview = null
+        rawActive = false
+    }
+
+    /** Which lens is really streaming, for the UI: true when a hidden physical lens is in use. */
+    val streamingPhysical get() = physicalId != null
 
     suspend fun stop() = withContext(dispatcher) { closeInternal() }
 
@@ -218,7 +262,12 @@ class CameraEngine(context: Context) {
         // Long manual exposures can take up to 30s.
         val timeout = 10_000L + (if (manual) controls.exposureNs ?: 0L else 0L) / 1_000_000L
         withTimeout(timeout) {
-            CaptureBundle(c, resultDone.await(), jpegDone.await(), rawDone.await(), orientation)
+            val total = resultDone.await()
+            // A DNG from a physical lens needs that lens's own metadata.
+            val pid = physicalId
+            @Suppress("DEPRECATION")
+            val result: CaptureResult = pid?.let { total.physicalCameraResults[it] } ?: total
+            CaptureBundle(streamChars ?: c, result, jpegDone.await(), rawDone.await(), orientation)
         }
     }
 
@@ -264,6 +313,30 @@ class CameraEngine(context: Context) {
 
     private fun manualExposure() = manual && (controls.iso != null || controls.exposureNs != null)
 
+    /**
+     * When only one of shutter or ISO is manual, pick the other so the picture keeps the
+     * brightness the camera last metered. Samsung's driver can't do "shutter priority" itself.
+     */
+    private fun solveExposure(c: CameraCharacteristics): Pair<Int, Long> {
+        val isoRange = (streamChars ?: c).get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val expRange = (streamChars ?: c).get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val metered = lastIso.toDouble() * lastExposure
+        val iso = controls.iso
+        val exp = controls.exposureNs
+        return when {
+            iso != null && exp != null -> iso to exp
+            exp != null && profile.solveExposurePairs -> {
+                val want = (metered / exp).toInt()
+                (isoRange?.let { want.coerceIn(it.lower, it.upper) } ?: want) to exp
+            }
+            iso != null && profile.solveExposurePairs -> {
+                val want = (metered / iso).toLong()
+                iso to (expRange?.let { want.coerceIn(it.lower, it.upper) } ?: want)
+            }
+            else -> (iso ?: lastIso) to (exp ?: lastExposure)
+        }
+    }
+
     private fun applyCommon(b: CaptureRequest.Builder, still: Boolean, orientation: Int) {
         val c = chars ?: return
         val l = lens ?: return
@@ -271,7 +344,7 @@ class CameraEngine(context: Context) {
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         b.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED)
         b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-        if (l.zoomRatio != 1f) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, l.zoomRatio)
+        if (zoom != 1f) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
 
         // --- processing: off unless enabled for this lens ---
         b.set(CaptureRequest.NOISE_REDUCTION_MODE, pick(c, CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES, nrModes(processing.noise)))
@@ -304,9 +377,9 @@ class CameraEngine(context: Context) {
         // --- exposure ---
         val r = ranges
         if (manualExposure()) {
-            val exp = controls.exposureNs ?: lastExposure
+            val (iso, exp) = solveExposure(c)
             b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, controls.iso ?: lastIso)
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp)
             b.set(CaptureRequest.SENSOR_FRAME_DURATION, if (still) exp else maxOf(exp, 33_333_333L))
         } else {
@@ -432,11 +505,11 @@ class CameraEngine(context: Context) {
         }
     }
 
-    private suspend fun createSession(dev: CameraDevice, outputs: List<Surface>): CameraCaptureSession =
+    private suspend fun createSession(dev: CameraDevice, outputs: List<Surface>, physical: String? = null): CameraCaptureSession =
         suspendCancellableCoroutine { cont ->
             val config = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR,
-                outputs.map { OutputConfiguration(it) },
+                outputs.map { s -> OutputConfiguration(s).apply { if (physical != null) setPhysicalCameraId(physical) } },
                 executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(session: CameraCaptureSession) {
@@ -448,6 +521,11 @@ class CameraEngine(context: Context) {
                     }
                 },
             )
+            // Ask first, so a phone that won't stream this lens fails fast instead of erroring later.
+            if (physical != null && runCatching { dev.isSessionConfigurationSupported(config) }.getOrDefault(true) == false) {
+                cont.resumeWithException(IllegalStateException("Physical lens $physical not streamable"))
+                return@suspendCancellableCoroutine
+            }
             dev.createCaptureSession(config)
         }
 
@@ -459,5 +537,6 @@ class CameraEngine(context: Context) {
         runCatching { preview?.release() }
         session = null; device = null; jpegReader = null; rawReader = null; preview = null
         rawActive = false
+        physicalId = null; streamChars = null; zoom = 1f
     }
 }

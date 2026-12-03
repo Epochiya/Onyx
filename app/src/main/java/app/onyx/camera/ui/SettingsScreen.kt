@@ -46,6 +46,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import app.onyx.camera.camera.PhoneProfile
+import kotlinx.coroutines.delay
 import app.onyx.camera.data.Accent
 import app.onyx.camera.data.AppSettings
 import app.onyx.camera.data.Level
@@ -58,7 +63,7 @@ import app.onyx.camera.ui.theme.LocalOnyx
 import app.onyx.camera.ui.theme.Motion
 
 @Composable
-fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState) {
+fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState, onReplayIntro: () -> Unit = {}) {
     val c = LocalOnyx.current
     BackHandler { vm.show(Screen.CAMERA) }
 
@@ -82,7 +87,30 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState) {
             Text("Settings", color = c.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
         }
 
-        Section("PHOTO FORMAT") {
+        Section("PHONE", 0) {
+            val current = vm.profileOf(s)
+            Segmented(
+                options = PhoneProfile.entries.map { it.label.removePrefix("Galaxy ").replace("Other Android phone", "Other") },
+                selected = current.ordinal,
+                onSelect = { vm.setPhone(PhoneProfile.entries[it], finishOnboarding = true) },
+            )
+            Card(padded = true) {
+                current.notes.forEachIndexed { i, note ->
+                    Row(Modifier.padding(vertical = 4.dp)) {
+                        Text("•", color = c.accent, fontSize = 13.sp, modifier = Modifier.width(14.dp))
+                        Text(note, color = c.textDim, fontSize = 13.sp, lineHeight = 18.sp)
+                    }
+                }
+            }
+            Text(
+                "Replay the intro", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .springClick("Replay the intro", onClick = onReplayIntro)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            )
+        }
+
+        Section("PHOTO FORMAT", 1) {
             Card {
                 PhotoFormat.entries.forEachIndexed { i, f ->
                     Radio(f.label, f.hint, selected = s.format == f, divider = i < PhotoFormat.entries.size - 1) {
@@ -95,7 +123,7 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState) {
             }
         }
 
-        Section("PROCESSING") {
+        Section("PROCESSING", 2) {
             if (lenses.isNotEmpty()) {
                 Segmented(
                     options = lenses.map { it.title.replace(" Tele", "") },
@@ -141,7 +169,7 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState) {
             )
         }
 
-        Section("APPEARANCE") {
+        Section("APPEARANCE", 3) {
             Card(padded = true) {
                 Segmented(ThemeMode.entries.map { it.label }, s.theme.ordinal, onSelect = { i ->
                     vm.updateSettings { it.copy(theme = ThemeMode.entries[i]) }
@@ -167,7 +195,7 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState) {
             }
         }
 
-        Section("CONTROLS") {
+        Section("CONTROLS", 4) {
             Card {
                 Toggle("Grid", "Rule-of-thirds lines", s.grid) { v -> vm.updateSettings { it.copy(grid = v) } }
                 Divider()
@@ -179,14 +207,20 @@ fun SettingsScreen(vm: CameraViewModel, s: AppSettings, ui: UiState) {
             }
             Note("Location is never saved into photos. Photos go to DCIM/Onyx.")
         }
-        Text("Onyx 0.3 · early build", color = c.textFaint, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+        Text("Onyx 0.4 · early build", color = c.textFaint, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
+/** A titled group that cascades in, each one a beat after the one above. */
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun Section(title: String, index: Int, content: @Composable ColumnScope.() -> Unit) {
     val c = LocalOnyx.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { delay(60L * index); enter.animateTo(1f, Motion.bouncy()) }
+    Column(
+        Modifier.graphicsLayer { alpha = enter.value.coerceIn(0f, 1f); translationY = (1f - enter.value) * 60f },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         Text(
             title, color = c.textFaint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.sp,
             modifier = Modifier.padding(horizontal = 4.dp),
