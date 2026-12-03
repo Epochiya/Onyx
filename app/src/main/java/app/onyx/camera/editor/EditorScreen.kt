@@ -188,15 +188,21 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
         val openAt = with(density) { 24.dp.toPx() }
         val swipe = Modifier.pointerInput(Unit) {
             val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+            // Gesture timing from the touch events themselves (not the wall clock).
+            var firstAt = -1L
+            var lastAt = 0L
             detectVerticalDragGestures(
-                onDragStart = { tracker.resetTracking() },
+                onDragStart = { tracker.resetTracking(); firstAt = -1L },
                 onDragEnd = {
                     // Flick speed in dp/s, so a flick feels the same on every screen density.
                     val v = tracker.calculateVelocity().y / density.density
                     val dy = pull.value
+                    // A very fast flick yields only a sample or two, so speed alone can read near zero:
+                    // any short swipe done in under 0.2 s also counts as a flick.
+                    val quick = firstAt >= 0 && lastAt - firstAt < 200 && kotlin.math.abs(dy) > with(density) { 16.dp.toPx() }
                     val shouldOpen = when {
-                        panelOpen -> !(dy > closeAt || v > 500f)
-                        else -> dy < -openAt || v < -500f
+                        panelOpen -> !(dy > closeAt || v > 500f || (quick && dy > 0f))
+                        else -> dy < -openAt || v < -500f || (quick && dy < 0f)
                     }
                     if (shouldOpen != panelOpen) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -207,6 +213,9 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                 onDragCancel = { swipeScope.launch { pull.animateTo(0f, Motion.bouncy()) } },
             ) { change, dy ->
                 change.consume()
+                if (firstAt < 0) firstAt = change.previousUptimeMillis
+                lastAt = change.uptimeMillis
+                tracker.addPosition(change.previousUptimeMillis, change.previousPosition)
                 tracker.addPosition(change.uptimeMillis, change.position)
                 swipeScope.launch { pull.snapTo(pull.value + dy) }
             }

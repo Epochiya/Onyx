@@ -53,13 +53,18 @@ fun neutralFrom(b: Bitmap, x: Float, y: Float): Pair<Float, Float>? {
     return neutralWb(r, g, bb)
 }
 
+/** The editor's white balance as linear gains: red 2^(0.8t), green 2^(−0.5k), blue 2^(−0.8t). */
+fun whiteBalanceGains(temp: Float, tint: Float): FloatArray = floatArrayOf(
+    2f.pow(0.8f * temp), 2f.pow(-0.5f * tint), 2f.pow(-0.8f * temp),
+)
+
 /**
- * Solves the editor's white-balance model, gains (1 + 0.35t, 1 − 0.3k, 1 − 0.35t), so that
- * linear (r, g, b) becomes grey. Pure maths, unit-tested.
+ * Solves [whiteBalanceGains] so that linear (r, g, b) becomes grey. Pure maths, unit-tested.
  */
 fun neutralWb(r: Float, g: Float, b: Float): Pair<Float, Float> {
-    val t = ((b - r) / (0.35f * (r + b))).coerceIn(-1f, 1f)
-    val target = (1f + 0.35f * t) * r
-    val k = ((1f - target / g) / 0.3f).coerceIn(-1f, 1f)
+    val log2 = { x: Float -> (kotlin.math.ln(x.toDouble()) / kotlin.math.ln(2.0)).toFloat() }
+    val t = (log2(b / r) / 1.6f).coerceIn(-1f, 1f)
+    val redOut = r * 2f.pow(0.8f * t)
+    val k = (-2f * log2(redOut / g)).coerceIn(-1f, 1f)
     return t to k
 }

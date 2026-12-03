@@ -389,7 +389,10 @@ half4 main(float2 pos) {
         s.setFloatUniform("whites", p.whites)
         s.setFloatUniform("blacks", p.blacks)
         // Temperature warms (red up, blue down); tint shifts green ↔ magenta.
-        s.setFloatUniform("wb", 1f + p.temp * 0.35f, 1f - p.tint * 0.3f, 1f - p.temp * 0.35f)
+        // Exponential gains like a camera: temperature reaches ±0.8 stop per channel (red/blue up to ~3×,
+        // enough for tungsten), tint ±0.5 stop of green.
+        val wb = whiteBalanceGains(p.temp, p.tint)
+        s.setFloatUniform("wb", wb[0], wb[1], wb[2])
         s.setFloatUniform("vibrance", p.vibrance)
         s.setFloatUniform("saturation", p.saturation)
         s.setFloatUniform("hueA", p.hslHue[0], p.hslHue[1], p.hslHue[2], p.hslHue[3])

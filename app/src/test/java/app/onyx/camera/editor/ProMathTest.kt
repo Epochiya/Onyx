@@ -10,7 +10,7 @@ class ProMathTest {
 
     /** Applies the editor's WB model to linear rgb. */
     private fun applyWb(r: Float, g: Float, b: Float, t: Float, k: Float) =
-        floatArrayOf(r * (1 + 0.35f * t), g * (1 - 0.3f * k), b * (1 - 0.35f * t))
+        whiteBalanceGains(t, k).let { w -> floatArrayOf(r * w[0], g * w[1], b * w[2]) }
 
     @Test
     fun greyStaysGrey() {
@@ -94,5 +94,24 @@ class ProMathTest {
         assertEquals(0f, p.parametric(0f), 1e-6f)
         assertEquals(1f, p.parametric(1f), 1e-6f)
         for (i in 0..100) assertTrue(p.parametric(i / 100f) in 0f..1f)
+    }
+}
+
+class WhiteBalanceRangeTest {
+    @org.junit.Test
+    fun tungstenCastIsFullyNeutralised() {
+        // Linear tungsten-ish patch: red nearly 3x blue.
+        val (r, g, b) = Triple(0.40f, 0.27f, 0.143f)
+        val (t, k) = neutralWb(r, g, b)
+        val w = whiteBalanceGains(t, k)
+        org.junit.Assert.assertEquals(r * w[0], b * w[2], 1e-4f)
+        org.junit.Assert.assertEquals(r * w[0], g * w[1], 1e-4f)
+        org.junit.Assert.assertTrue(t > -1f && k in -1f..1f) // within the slider, not clamped
+    }
+
+    @org.junit.Test
+    fun zeroIsNoChange() {
+        val w = whiteBalanceGains(0f, 0f)
+        w.forEach { org.junit.Assert.assertEquals(1f, it, 0f) }
     }
 }
