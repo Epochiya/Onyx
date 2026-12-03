@@ -3,6 +3,16 @@ package app.onyx.camera.editor
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Texture
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -93,6 +103,10 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     var comparing by remember { mutableStateOf(false) }
     val p = state.params
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.open(uri)
+    }
+    val choose = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding()) {
         // ---- top bar ----
@@ -102,6 +116,7 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             IconChip(Icons.AutoMirrored.Outlined.ArrowBack, "Back to camera", onClick = onClose)
+            IconChip(Icons.Outlined.PhotoLibrary, "Open a photo from your gallery", onClick = choose)
             Spacer(Modifier.weight(1f))
             Dimmed(state.canUndo) { IconChip(Icons.AutoMirrored.Outlined.Undo, "Undo", onClick = vm::undo) }
             Dimmed(state.canRedo) { IconChip(Icons.AutoMirrored.Outlined.Redo, "Redo", onClick = vm::redo) }
@@ -125,9 +140,17 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             when {
                 !state.supported -> CenterNote("The editor needs Android 13 or newer.")
+                state.uri == null -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    CenterNote("No photo open yet.")
+                    Pill("Choose a photo", filled = true, icon = Icons.Outlined.PhotoLibrary, onClick = choose)
+                }
                 state.loading -> CenterNote("Opening photo…")
                 state.preview == null -> CenterNote("Couldn't open this photo.")
-                else -> PhotoPreview(state.preview, if (comparing) null else p, onHold = { comparing = it })
+                state.tool == Tool.CROP -> CropView(state.preview, p.crop, { vm.preview(p.copy(crop = it)) }, { vm.commit() })
+                else -> {
+                    val shaped = remember(state.preview, p.crop) { Geometry.apply(state.preview, p.crop) }
+                    PhotoPreview(shaped, if (comparing) null else p, state.cube, onHold = { comparing = it })
+                }
             }
             EditorToast(state.message, vm::dismissMessage, Modifier.align(Alignment.TopCenter))
         }
@@ -161,7 +184,9 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                     when (tool) {
                         Tool.PRESETS -> PresetsPanel(state, vm)
                         Tool.LIGHT -> LightPanel(p, vm)
-                        Tool.COLOR -> ColorPanel(p, vm)
+                        Tool.COLOR -> ColorPanel(p, state, vm)
+                        Tool.DETAIL -> DetailPanel(p, vm)
+                        Tool.CROP -> CropPanel(p, state.preview, vm)
                         Tool.CURVES -> CurvesPanel(p, vm)
                         Tool.HSL -> HslPanel(p, vm)
                         Tool.GRADING -> GradingPanel(p, vm)
@@ -187,15 +212,15 @@ private fun CenterNote(text: String) {
 
 /** The photo, fitted, with the edit applied live on the GPU. */
 @Composable
-private fun PhotoPreview(bitmap: Bitmap, params: EditParams?, onHold: (Boolean) -> Unit) {
+private fun PhotoPreview(bitmap: Bitmap, params: EditParams?, cube: GpuCube?, onHold: (Boolean) -> Unit) {
     var px by remember { mutableStateOf(IntSize.Zero) }
     val image = remember(bitmap) { bitmap.asImageBitmap() }
     val lut = remember(params?.curves) {
         if (params != null && Build.VERSION.SDK_INT >= 33 && Renderer.hasCurves(params)) Renderer.buildLut(params) else null
     }
-    val effect = remember(params, px, lut) {
-        if (params == null || params.isIdentity || px == IntSize.Zero || Build.VERSION.SDK_INT < 33) null
-        else Renderer.effect(params, px.width.toFloat(), px.height.toFloat(), lut).asComposeRenderEffect()
+    val effect = remember(params, px, lut, cube) {
+        if (params == null || params.isShaderIdentity || px == IntSize.Zero || Build.VERSION.SDK_INT < 33) null
+        else Renderer.effect(params, px.width.toFloat(), px.height.toFloat(), lut, cube).asComposeRenderEffect()
     }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val ratio = bitmap.width.toFloat() / bitmap.height
@@ -246,41 +271,102 @@ private fun PresetsPanel(state: EditorState, vm: EditorViewModel) {
             Bitmap.createScaledBitmap(b, (b.width * k).roundToInt().coerceAtLeast(1), (b.height * k).roundToInt().coerceAtLeast(1), true)
         }
     }
+    var naming by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+
+    SectionLabel("YOURS")
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        BUILT_IN_PRESETS.forEach { preset ->
-            val on = state.params == preset.params
-            val ring by animateColorAsState(if (on) c.accent else Color.Transparent, Motion.snappy(), label = "presetRing")
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.springClick(preset.name) { vm.applyPreset(preset) }) {
-                Box(
-                    Modifier
-                        .size(88.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .border(2.5.dp, ring, RoundedCornerShape(16.dp))
-                        .padding(4.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.surface2),
-                ) {
-                    if (thumb != null) PresetThumb(thumb, preset.params)
-                }
-                Text(
-                    preset.name, color = if (on) c.accent else c.textDim, fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp),
-                )
-            }
+        // Save the current look as a new preset.
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.springClick("Save current look as preset") { naming = true }) {
+            Box(
+                Modifier.size(88.dp).clip(RoundedCornerShape(16.dp)).border(1.5.dp, c.line, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Outlined.Add, null, tint = c.accent, modifier = Modifier.size(28.dp)) }
+            Text("Save look", color = c.textDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
+        }
+        state.userPresets.forEach { preset ->
+            PresetCard(preset, thumb, state, onApply = { vm.applyPreset(preset) }, onLongPress = { deleting = preset.name })
         }
     }
+    if (state.userPresets.isNotEmpty()) {
+        Text("Long-press one of yours to delete it.", color = c.textFaint, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+    }
+    Spacer(Modifier.height(10.dp))
+    SectionLabel("BUILT IN")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        BUILT_IN_PRESETS.forEach { preset ->
+            PresetCard(preset, thumb, state, onApply = { vm.applyPreset(preset) }, onLongPress = null)
+        }
+    }
+
+    if (naming) {
+        var name by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { naming = false },
+            title = { Text("Save as preset") },
+            text = {
+                OutlinedTextField(name, { name = it.take(40) }, singleLine = true, label = { Text("Name") })
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.savePreset(name); naming = false }, enabled = name.isNotBlank()) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { naming = false }) { Text("Cancel") } },
+        )
+    }
+    deleting?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete \"$target\"?") },
+            text = { Text("Photos you already edited with it keep their look.") },
+            confirmButton = { TextButton(onClick = { vm.deletePreset(target); deleting = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
     Text(
-        "Your own presets, .cube LUT import and copy/paste edits come next.",
-        color = c.textFaint, fontSize = 12.sp, modifier = Modifier.padding(top = 14.dp),
+        text, color = LocalOnyx.current.textFaint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+        letterSpacing = 1.sp, modifier = Modifier.padding(bottom = 8.dp),
     )
 }
 
 @Composable
-private fun PresetThumb(thumb: Bitmap, params: EditParams) {
+private fun PresetCard(preset: Preset, thumb: Bitmap?, state: EditorState, onApply: () -> Unit, onLongPress: (() -> Unit)?) {
+    val c = LocalOnyx.current
+    val on = state.params.look == preset.params.look
+    val ring by animateColorAsState(if (on) c.accent else Color.Transparent, Motion.snappy(), label = "presetRing")
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .semantics { contentDescription = "Preset ${preset.name}" }
+            .pointerInput(preset) { detectTapGestures(onTap = { onApply() }, onLongPress = onLongPress?.let { f -> { _ -> f() } }) },
+    ) {
+        Box(
+            Modifier
+                .size(88.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .border(2.5.dp, ring, RoundedCornerShape(16.dp))
+                .padding(4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(c.surface2),
+        ) {
+            if (thumb != null) PresetThumb(thumb, preset.params, state.cube)
+        }
+        Text(
+            preset.name, color = if (on) c.accent else c.textDim, fontSize = 12.sp, maxLines = 1,
+            fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp).width(88.dp), textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun PresetThumb(thumb: Bitmap, params: EditParams, cube: GpuCube?) {
     var px by remember { mutableStateOf(IntSize.Zero) }
-    val effect = remember(params, px) {
-        if (params.isIdentity || px == IntSize.Zero || Build.VERSION.SDK_INT < 33) null
-        else Renderer.effect(params, px.width.toFloat(), px.height.toFloat(), null).asComposeRenderEffect()
+    val effect = remember(params, px, cube) {
+        if (params.isShaderIdentity || px == IntSize.Zero || Build.VERSION.SDK_INT < 33) null
+        else Renderer.effect(params, px.width.toFloat(), px.height.toFloat(), null, cube).asComposeRenderEffect()
     }
     Image(
         remember(thumb) { thumb.asImageBitmap() }, null,
@@ -301,7 +387,12 @@ private fun LightPanel(p: EditParams, vm: EditorViewModel) {
 }
 
 @Composable
-private fun ColorPanel(p: EditParams, vm: EditorViewModel) {
+private fun ColorPanel(p: EditParams, state: EditorState, vm: EditorViewModel) {
+    val c = LocalOnyx.current
+    val importLut = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importLut(uri)
+    }
+    var deleting by remember { mutableStateOf<String?>(null) }
     PanelTitle("Color")
     Segmented(listOf("Color", "Black & white"), if (p.mono) 1 else 0, height = 34.dp, onSelect = { vm.commit(p.copy(mono = it == 1)) })
     Spacer(Modifier.height(8.dp))
@@ -315,6 +406,59 @@ private fun ColorPanel(p: EditParams, vm: EditorViewModel) {
     )
     AdjustSlider("Vibrance", p.vibrance, { vm.preview(p.copy(vibrance = it)) }, { vm.commit() })
     AdjustSlider("Saturation", p.saturation, { vm.preview(p.copy(saturation = it)) }, { vm.commit() })
+
+    // ---- LUT ----
+    Spacer(Modifier.height(12.dp))
+    SectionLabel("LUT")
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LutChip("None", p.lut == null, onTap = { vm.commit(p.copy(lut = null)) })
+        state.luts.forEach { name ->
+            LutChip(name, p.lut == name, onTap = { vm.commit(p.copy(lut = name)) }, onLong = { deleting = name })
+        }
+        LutChip("+ Import .cube", false, onTap = { importLut.launch(arrayOf("*/*")) })
+    }
+    if (p.lut != null) {
+        Spacer(Modifier.height(6.dp))
+        AdjustSlider(
+            "Strength", p.lutAmount, { vm.preview(p.copy(lutAmount = it)) }, { vm.commit() },
+            min = 0f, max = 1f, default = 1f, display = { "${(it * 100).roundToInt()}%" },
+        )
+    }
+    if (state.luts.isNotEmpty()) {
+        Text("Long-press a LUT to remove it.", color = c.textFaint, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+    }
+    deleting?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Remove \"$target\"?") },
+            text = { Text("It's deleted from Onyx. Photos using it go back to no LUT.") },
+            confirmButton = { TextButton(onClick = { vm.deleteLut(target); deleting = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun LutChip(text: String, on: Boolean, onTap: () -> Unit, onLong: (() -> Unit)? = null) {
+    val c = LocalOnyx.current
+    val bg by animateColorAsState(if (on) c.accent else c.surface2, Motion.snappy(), label = "lutBg")
+    val fg by animateColorAsState(if (on) c.onAccent else c.text, Motion.snappy(), label = "lutFg")
+    Text(
+        text, color = fg, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bg)
+            .pointerInput(text, on) { detectTapGestures(onTap = { onTap() }, onLongPress = onLong?.let { f -> { _ -> f() } }) }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+    )
+}
+
+@Composable
+private fun DetailPanel(p: EditParams, vm: EditorViewModel) {
+    PanelTitle("Detail")
+    AdjustSlider("Clarity", p.clarity, { vm.preview(p.copy(clarity = it)) }, { vm.commit() })
+    AdjustSlider("Texture", p.texture, { vm.preview(p.copy(texture = it)) }, { vm.commit() })
+    AdjustSlider("Dehaze", p.dehaze, { vm.preview(p.copy(dehaze = it)) }, { vm.commit() })
 }
 
 @Composable
@@ -402,10 +546,6 @@ private fun EffectsPanel(p: EditParams, vm: EditorViewModel) {
         "Grain", p.grain, { vm.preview(p.copy(grain = it)) }, { vm.commit() },
         min = 0f, max = 1f, display = { "${(it * 100).roundToInt()}" },
     )
-    Text(
-        "Clarity, texture, dehaze and crop are next on the list.",
-        color = LocalOnyx.current.textFaint, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp),
-    )
 }
 
 // ---------------- tool bar & toast ----------------
@@ -415,6 +555,8 @@ private val Tool.icon: ImageVector
         Tool.PRESETS -> Icons.Outlined.AutoAwesome
         Tool.LIGHT -> Icons.Outlined.WbSunny
         Tool.COLOR -> Icons.Outlined.Palette
+        Tool.DETAIL -> Icons.Outlined.Texture
+        Tool.CROP -> Icons.Outlined.Crop
         Tool.CURVES -> Icons.AutoMirrored.Outlined.ShowChart
         Tool.HSL -> Icons.Outlined.Tonality
         Tool.GRADING -> Icons.Outlined.Contrast

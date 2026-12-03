@@ -123,12 +123,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openLastPhoto() {
-        val uri = vm.ui.value.lastUri ?: run { vm.toast("No photos yet"); return }
+        val uri = vm.ui.value.lastUri
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            editor.open(uri)
+            // No photo yet: the editor opens on "Choose a photo".
+            if (uri != null) editor.open(uri)
             vm.show(Screen.EDITOR)
             return
         }
+        if (uri == null) { vm.toast("No photos yet"); return }
         // Older Android can't run the GPU editor; fall back to the system viewer.
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")

@@ -70,6 +70,7 @@ fun AdjustSlider(
     default: Float = 0f,
     display: (Float) -> String = { v -> (v * 100).roundToInt().let { if (it > 0) "+$it" else "$it" } },
     track: Brush? = null,
+    detent: Float = 0.025f,
 ) {
     val c = LocalOnyx.current
     val view = LocalView.current
@@ -116,7 +117,7 @@ fun AdjustSlider(
                         val before = raw
                         raw = (raw + drag.x / size.width * (max - min)).coerceIn(min, max)
                         // Detent: sticks at the default value for a short stretch.
-                        val snap = (max - min) * 0.025f
+                        val snap = (max - min) * detent
                         val shown = if (abs(raw - default) < snap) default else raw
                         if ((before - default) * (raw - default) <= 0f && before != raw) {
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

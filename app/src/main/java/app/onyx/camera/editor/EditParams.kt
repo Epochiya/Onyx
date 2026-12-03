@@ -26,6 +26,35 @@ data class Wheel(val hue: Float = 0f, val sat: Float = 0f, val lum: Float = 0f)
 
 val IDENTITY_CURVE = listOf(CurvePoint(0f, 0f), CurvePoint(1f, 1f))
 
+enum class Aspect(val label: String, val ratio: Float?) {
+    FREE("Free", null),
+    ORIGINAL("Original", -1f),
+    SQUARE("1:1", 1f),
+    R4_5("4:5", 4f / 5f),
+    R3_2("3:2", 3f / 2f),
+    R16_9("16:9", 16f / 9f),
+    R9_16("9:16", 9f / 16f),
+}
+
+/**
+ * Geometry, applied before any colour work. The crop rectangle is in 0..1 of the
+ * rotated and straightened frame.
+ */
+data class Crop(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+    val turns: Int = 0, // quarter turns clockwise
+    val flip: Boolean = false,
+    val angle: Float = 0f, // straighten, degrees -45..45
+    val aspect: Aspect = Aspect.FREE,
+) {
+    val isIdentity get() = left <= 0f && top <= 0f && right >= 1f && bottom >= 1f && turns % 4 == 0 && !flip && angle == 0f
+    val width get() = right - left
+    val height get() = bottom - top
+}
+
 /**
  * A complete, non-destructive edit. Every slider is -1..1 (0 = untouched) unless noted.
  * The photo itself is never changed; this recipe is stored beside it.
@@ -59,10 +88,25 @@ data class EditParams(
     val vignette: Float = 0f,
     val grain: Float = 0f, // 0..1
     val mono: Boolean = false,
+    // Detail
+    val clarity: Float = 0f,
+    val texture: Float = 0f,
+    val dehaze: Float = 0f,
+    // Imported .cube LUT (file name in the app's LUT folder) and its strength 0..1
+    val lut: String? = null,
+    val lutAmount: Float = 1f,
+    // Geometry
+    val crop: Crop = Crop(),
 ) {
     fun curve(ch: CurveChannel) = curves[ch] ?: IDENTITY_CURVE
 
     val isIdentity get() = this == EditParams()
+
+    /** True when the colour shader has nothing to do (geometry may still change). */
+    val isShaderIdentity get() = copy(crop = Crop()) == EditParams()
+
+    /** The look without geometry: what a preset stores and compares. */
+    val look get() = copy(crop = Crop())
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("v", 1)
@@ -78,6 +122,13 @@ data class EditParams(
         put("shadowWheel", wheelJson(shadowWheel)); put("midWheel", wheelJson(midWheel)); put("highWheel", wheelJson(highWheel))
         put("gradeBlend", gradeBlend); put("gradeBalance", gradeBalance)
         put("vignette", vignette); put("grain", grain); put("mono", mono)
+        put("clarity", clarity); put("texture", texture); put("dehaze", dehaze)
+        if (lut != null) put("lut", lut)
+        put("lutAmount", lutAmount)
+        put("crop", JSONObject().apply {
+            put("l", crop.left); put("t", crop.top); put("r", crop.right); put("b", crop.bottom)
+            put("turns", crop.turns); put("flip", crop.flip); put("angle", crop.angle); put("aspect", crop.aspect.name)
+        })
     }
 
     companion object {
@@ -108,6 +159,16 @@ data class EditParams(
                 wheel("shadowWheel"), wheel("midWheel"), wheel("highWheel"),
                 f("gradeBlend", 0.5f), f("gradeBalance"),
                 f("vignette"), f("grain"), o.optBoolean("mono", false),
+                f("clarity"), f("texture"), f("dehaze"),
+                if (o.has("lut")) o.getString("lut") else null, f("lutAmount", 1f),
+                o.optJSONObject("crop")?.let { c ->
+                    Crop(
+                        c.optDouble("l", 0.0).toFloat(), c.optDouble("t", 0.0).toFloat(),
+                        c.optDouble("r", 1.0).toFloat(), c.optDouble("b", 1.0).toFloat(),
+                        c.optInt("turns", 0), c.optBoolean("flip", false), c.optDouble("angle", 0.0).toFloat(),
+                        Aspect.entries.firstOrNull { it.name == c.optString("aspect") } ?: Aspect.FREE,
+                    )
+                } ?: Crop(),
             )
         }
     }

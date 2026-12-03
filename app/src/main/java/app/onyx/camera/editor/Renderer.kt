@@ -17,6 +17,13 @@ import androidx.annotation.RequiresApi
 import kotlin.math.cos
 import kotlin.math.sin
 
+/** An imported LUT ready for the GPU. */
+class GpuCube(val name: String, val size: Int, val bitmap: Bitmap) {
+    companion object {
+        fun from(lut: CubeLut) = GpuCube(lut.name, lut.size, lut.toBitmap())
+    }
+}
+
 /**
  * The whole edit runs as one GPU shader (AGSL, Android 13+), so every slider moves live.
  * Order: linearise → exposure & white balance → tone → HSL → saturation → grading → curves → effects.
@@ -48,8 +55,39 @@ uniform float curvesOn;
 uniform float vignette;
 uniform float grain;
 uniform float mono;
+uniform float clarity;
+uniform float texture;
+uniform float dehaze;
+uniform shader cube;
+uniform float cubeN;
+uniform float cubeAmt;
 
 float luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+// Soft blur of the original's luminance: two rings of 12 taps at radius r and r/2.
+float ringBlur(float2 pos, float r) {
+    float s = 0.0;
+    for (int i = 0; i < 12; i++) {
+        float a = float(i) * 0.5235988;
+        float2 o = float2(cos(a), sin(a)) * r;
+        s += luma(float3(image.eval(clamp(pos + o, float2(0.5), size - 0.5)).rgb));
+        s += luma(float3(image.eval(clamp(pos + o * 0.5, float2(0.5), size - 0.5)).rgb));
+    }
+    return s / 24.0;
+}
+
+// Trilinear lookup in the 3D LUT strip (blue slices side by side).
+float3 cubeSample(float3 c) {
+    float n = cubeN;
+    float bz = c.b * (n - 1.0);
+    float b0 = floor(bz);
+    float b1 = min(b0 + 1.0, n - 1.0);
+    float x = c.r * (n - 1.0) + 0.5;
+    float y = c.g * (n - 1.0) + 0.5;
+    float3 s0 = float3(cube.eval(float2(x + b0 * n, y)).rgb);
+    float3 s1 = float3(cube.eval(float2(x + b1 * n, y)).rgb);
+    return mix(s0, s1, bz - b0);
+}
 
 float3 rgb2hsv(float3 c) {
     float4 K = float4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
@@ -108,6 +146,32 @@ half4 main(float2 pos) {
     float k = 1.0 + contrast * 0.8;
     c = clamp(0.5 + (clamp(c, 0.0, 1.5) - 0.5) * k, 0.0, 1.0);
 
+    // Detail: local contrast from the original's luminance at two scales.
+    float edge = max(size.x, size.y);
+    if (clarity != 0.0 || dehaze != 0.0) {
+        float lo = luma(float3(src.rgb));
+        float wide = ringBlur(pos, edge * 0.018);
+        if (clarity != 0.0) {
+            float mid = 1.0 - pow(abs(luma(c) - 0.5) * 2.0, 2.0);
+            c += (lo - wide) * clarity * 1.4 * mid;
+        }
+        if (dehaze > 0.0) {
+            // Lift away the haze veil, strongest where the area is bright and flat.
+            float veil = wide * dehaze * 0.45;
+            c = (c - veil) / max(1.0 - veil, 0.25);
+            float l2 = luma(c);
+            c = mix(float3(l2), c, 1.0 + dehaze * 0.35);
+        } else if (dehaze < 0.0) {
+            c = mix(c, float3(0.82), -dehaze * 0.45 * (0.4 + wide));
+        }
+        c = clamp(c, 0.0, 1.0);
+    }
+    if (texture != 0.0) {
+        float lo = luma(float3(src.rgb));
+        float fine = ringBlur(pos, edge * 0.0025);
+        c = clamp(c + (lo - fine) * texture * 1.8, 0.0, 1.0);
+    }
+
     // HSL mixer.
     float3 hsv = rgb2hsv(c);
     float h = hsv.x;
@@ -139,6 +203,9 @@ half4 main(float2 pos) {
     c += gShadow * ms + gMid * mm + gHigh * mh;
     c *= 1.0 + gLum.x * ms * 0.5 + gLum.y * mm * 0.5 + gLum.z * mh * 0.5;
     c = clamp(c, 0.0, 1.0);
+
+    // Imported LUT, blended by strength.
+    if (cubeAmt > 0.0) c = mix(c, clamp(cubeSample(c), 0.0, 1.0), cubeAmt);
 
     if (mono > 0.5) c = float3(luma(c));
 
@@ -182,7 +249,9 @@ half4 main(float2 pos) {
 
     fun hasCurves(p: EditParams) = CurveChannel.entries.any { !CurveMath.isIdentity(p.curve(it)) }
 
-    fun shader(p: EditParams, width: Float, height: Float, lut: Bitmap?): RuntimeShader {
+    private val emptyCube: Bitmap by lazy { Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888) }
+
+    fun shader(p: EditParams, width: Float, height: Float, lut: Bitmap?, cube: GpuCube? = null): RuntimeShader {
         val s = RuntimeShader(SHADER)
         s.setFloatUniform("size", width, height)
         s.setFloatUniform("exposure", p.exposure)
@@ -214,11 +283,20 @@ half4 main(float2 pos) {
         s.setFloatUniform("mono", if (p.mono) 1f else 0f)
         val table = if (curvesOn) (lut ?: buildLut(p)) else identityLut
         s.setInputShader("curves", BitmapShader(table, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
+        s.setFloatUniform("clarity", p.clarity)
+        s.setFloatUniform("texture", p.texture)
+        s.setFloatUniform("dehaze", p.dehaze)
+        val useCube = cube != null && p.lut == cube.name && p.lutAmount > 0f
+        s.setFloatUniform("cubeN", (if (useCube) cube!!.size else 2).toFloat())
+        s.setFloatUniform("cubeAmt", if (useCube) p.lutAmount else 0f)
+        val cubeShader = BitmapShader(if (useCube) cube!!.bitmap else emptyCube, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        cubeShader.filterMode = BitmapShader.FILTER_MODE_LINEAR
+        s.setInputShader("cube", cubeShader)
         return s
     }
 
-    fun effect(p: EditParams, width: Float, height: Float, lut: Bitmap?): RenderEffect =
-        RenderEffect.createRuntimeShaderEffect(shader(p, width, height, lut), "image")
+    fun effect(p: EditParams, width: Float, height: Float, lut: Bitmap?, cube: GpuCube? = null): RenderEffect =
+        RenderEffect.createRuntimeShaderEffect(shader(p, width, height, lut, cube), "image")
 
     private fun wheelUniform(s: RuntimeShader, name: String, w: Wheel) {
         val rad = Math.toRadians(w.hue.toDouble())
@@ -231,7 +309,7 @@ half4 main(float2 pos) {
     }
 
     /** Renders the edit at the bitmap's full resolution on the GPU and returns a software bitmap. */
-    fun renderFull(source: Bitmap, p: EditParams): Bitmap {
+    fun renderFull(source: Bitmap, p: EditParams, cube: GpuCube? = null): Bitmap {
         val w = source.width
         val h = source.height
         val reader = ImageReader.newInstance(
@@ -240,7 +318,7 @@ half4 main(float2 pos) {
         )
         val node = RenderNode("onyx-export").apply {
             setPosition(0, 0, w, h)
-            if (!p.isIdentity) setRenderEffect(effect(p, w.toFloat(), h.toFloat(), null))
+            if (!p.isShaderIdentity) setRenderEffect(effect(p, w.toFloat(), h.toFloat(), null, cube))
             val canvas = beginRecording()
             canvas.drawBitmap(source, 0f, 0f, null)
             endRecording()
