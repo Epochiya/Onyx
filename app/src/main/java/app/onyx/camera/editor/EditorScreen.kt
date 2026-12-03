@@ -191,11 +191,12 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
             detectVerticalDragGestures(
                 onDragStart = { tracker.resetTracking() },
                 onDragEnd = {
-                    val v = tracker.calculateVelocity().y
+                    // Flick speed in dp/s, so a flick feels the same on every screen density.
+                    val v = tracker.calculateVelocity().y / density.density
                     val dy = pull.value
                     val shouldOpen = when {
-                        panelOpen -> !(dy > closeAt || v > 900f)
-                        else -> dy < -openAt || v < -900f
+                        panelOpen -> !(dy > closeAt || v > 500f)
+                        else -> dy < -openAt || v < -500f
                     }
                     if (shouldOpen != panelOpen) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

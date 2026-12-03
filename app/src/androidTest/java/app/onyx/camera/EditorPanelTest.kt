@@ -66,7 +66,7 @@ class EditorPanelTest {
     fun aQuickFlickDownHides() {
         show()
         compose.onNodeWithTag("panel_handle").performTouchInput {
-            swipeDown(startY = centerY, endY = centerY + 40.dp.toPx(), durationMillis = 40)
+            swipeDown(startY = centerY, endY = centerY + 48.dp.toPx(), durationMillis = 40)
         }
         compose.waitForIdle()
         compose.onNodeWithTag("panel_body").assertDoesNotExist()

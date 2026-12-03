@@ -150,7 +150,7 @@ fun ZoomControl(
                         val vx = velocity.calculateVelocity().x
                         scope.launch {
                             // A flick carries on and slows down, like a real lens ring.
-                            if (abs(vx) > 300f) {
+                            if (abs(vx) / density.density > 120f) { // dp/s, the same on every screen
                                 fling.snapTo(pos)
                                 val decay = exponentialDecay<Float>(frictionMultiplier = 2.2f)
                                 fling.animateDecay(-vx / rulerPx, decay) {
