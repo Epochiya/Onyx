@@ -19,6 +19,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.geometry.Offset
@@ -170,20 +172,59 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
         }
 
         // ---- tool panel ----
+        // Swipe the handle or the tool bar down to hide the panel, up to bring it back.
+        // While open it follows the finger, then springs open or shut.
+        val density = LocalDensity.current
+        val view = LocalView.current
+        val pull = remember { Animatable(0f) }
+        val swipeScope = rememberCoroutineScope()
+        val closeAt = with(density) { 56.dp.toPx() }
+        val openAt = with(density) { 24.dp.toPx() }
+        val swipe = Modifier.pointerInput(Unit) {
+            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+            detectVerticalDragGestures(
+                onDragStart = { tracker.resetTracking() },
+                onDragEnd = {
+                    val v = tracker.calculateVelocity().y
+                    val dy = pull.value
+                    val shouldOpen = when {
+                        panelOpen -> !(dy > closeAt || v > 900f)
+                        else -> dy < -openAt || v < -900f
+                    }
+                    if (shouldOpen != panelOpen) {
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        panelOpen = shouldOpen
+                    }
+                    swipeScope.launch { pull.animateTo(0f, Motion.bouncy()) }
+                },
+                onDragCancel = { swipeScope.launch { pull.animateTo(0f, Motion.bouncy()) } },
+            ) { change, dy ->
+                change.consume()
+                tracker.addPosition(change.uptimeMillis, change.position)
+                swipeScope.launch { pull.snapTo(pull.value + dy) }
+            }
+        }
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp)
+                .graphicsLayer {
+                    // Follows a downward drag; resists an upward one.
+                    val p = pull.value
+                    translationY = if (p > 0f) p else p * 0.25f
+                }
                 .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                 .background(c.surface)
                 .navigationBarsPadding(),
         ) {
-            // Handle: tap to hide or show the panel and give the photo the room.
+            // Handle: drag it, or tap it, to hide or show the panel and give the photo the room.
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .height(22.dp)
-                    .springClick(if (panelOpen) "Hide panel" else "Show panel", haptic = true) { panelOpen = !panelOpen },
+                    .height(30.dp)
+                    .then(swipe)
+                    .springClick(if (panelOpen) "Hide panel" else "Show panel", haptic = true) { panelOpen = !panelOpen }
+                    .testTag("panel_handle"),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.size(width = 40.dp, height = 4.dp).clip(RoundedCornerShape(4.dp)).background(c.line))
@@ -192,6 +233,7 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                 visible = panelOpen,
                 enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade(200)),
                 exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
+                modifier = Modifier.testTag("panel_body"),
             ) {
             AnimatedContent(
                 targetState = state.tool,
@@ -224,7 +266,7 @@ fun EditorScreen(vm: EditorViewModel, state: EditorState, onClose: () -> Unit) {
                 }
             }
             }
-            ToolBar(state.tool, highlight = panelOpen) { t ->
+            ToolBar(state.tool, highlight = panelOpen, modifier = swipe) { t ->
                 // Tapping the open tool hides the panel; any other tool opens it.
                 if (t == state.tool) panelOpen = !panelOpen else { vm.setTool(t); panelOpen = true }
             }
@@ -694,10 +736,10 @@ private val Tool.icon: ImageVector
     }
 
 @Composable
-private fun ToolBar(selected: Tool, highlight: Boolean, onSelect: (Tool) -> Unit) {
+private fun ToolBar(selected: Tool, highlight: Boolean, modifier: Modifier = Modifier, onSelect: (Tool) -> Unit) {
     val c = LocalOnyx.current
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 8.dp),
