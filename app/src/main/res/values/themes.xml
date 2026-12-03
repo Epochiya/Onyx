@@ -1,0 +1,10 @@
+<resources>
+    <style name="Theme.Onyx" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/onyx_black</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+    <color name="onyx_black">#07090B</color>
+    <color name="onyx_accent">#5EC8D8</color>
+</resources>

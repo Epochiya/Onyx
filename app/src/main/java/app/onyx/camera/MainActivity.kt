@@ -1,0 +1,156 @@
+package app.onyx.camera
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.OrientationEventListener
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.onyx.camera.data.AppSettings
+import app.onyx.camera.ui.CameraScreen
+import app.onyx.camera.ui.CameraViewModel
+import app.onyx.camera.ui.Screen
+import app.onyx.camera.ui.SettingsScreen
+import app.onyx.camera.ui.components.Pill
+import app.onyx.camera.ui.theme.LocalOnyx
+import app.onyx.camera.ui.theme.Motion
+import app.onyx.camera.ui.theme.OnyxTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val vm: CameraViewModel by viewModels()
+    private lateinit var orientation: OrientationEventListener
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        orientation = object : OrientationEventListener(this) {
+            override fun onOrientationChanged(deg: Int) {
+                if (deg != ORIENTATION_UNKNOWN) vm.deviceOrientation = deg
+            }
+        }
+
+        setContent {
+            val settings by vm.settings.collectAsStateWithLifecycle()
+            val s = settings ?: AppSettings()
+            OnyxTheme(s.theme, s.accent) {
+                var granted by remember {
+                    mutableStateOf(ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                }
+                val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+                LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+
+                if (!granted) PermissionScreen { launcher.launch(Manifest.permission.CAMERA) }
+                else if (settings != null) App(s)
+            }
+        }
+    }
+
+    @Composable
+    private fun App(s: AppSettings) {
+        val ui by vm.ui.collectAsStateWithLifecycle()
+        val readout by vm.readout.collectAsStateWithLifecycle()
+        val inSettings = ui.screen == Screen.SETTINGS
+        // The camera stays alive under Settings, pushed back slightly for depth.
+        val depth by animateFloatAsState(if (inSettings) 0.94f else 1f, Motion.gentle(), label = "depth")
+
+        Box(Modifier.fillMaxSize().background(LocalOnyx.current.bg)) {
+            Box(Modifier.graphicsLayer { scaleX = depth; scaleY = depth; alpha = 0.4f + 0.6f * ((depth - 0.94f) / 0.06f) }) {
+                CameraScreen(vm, s, ui, readout, onOpenPhoto = ::openLastPhoto)
+            }
+            AnimatedVisibility(
+                visible = inSettings,
+                enter = slideInHorizontally(Motion.sheet) { it } + fadeIn(Motion.fade()),
+                exit = slideOutHorizontally(Motion.sheet) { it } + fadeOut(Motion.fade()),
+            ) {
+                SettingsScreen(vm, s, ui)
+            }
+        }
+    }
+
+    private fun openLastPhoto() {
+        val uri = vm.ui.value.lastUri ?: return
+        // The Onyx editor comes next; until then open the photo in the system viewer.
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        orientation.enable()
+        vm.onResume()
+    }
+
+    override fun onPause() {
+        vm.onPause()
+        orientation.disable()
+        super.onPause()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val volume = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        val camKey = keyCode == KeyEvent.KEYCODE_CAMERA
+        if ((volume && vm.settings.value?.volumeShutter == true || camKey) && vm.ui.value.screen == Screen.CAMERA) {
+            if (event.repeatCount == 0) vm.shutter()
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+}
+
+@Composable
+private fun PermissionScreen(onAsk: () -> Unit) {
+    val c = LocalOnyx.current
+    Column(
+        Modifier.fillMaxSize().background(c.bg).padding(32.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("Onyx needs the camera", color = c.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Photos stay on your phone. Nothing is uploaded and no location is recorded.",
+            color = c.textFaint, fontSize = 14.sp, textAlign = TextAlign.Center,
+        )
+        Pill("Allow camera", filled = true, onClick = onAsk)
+    }
+}
