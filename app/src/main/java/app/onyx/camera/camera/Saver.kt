@@ -44,6 +44,13 @@ class Saver(private val context: Context) {
         return SavedShot(jpegUri, dngUri, thumb)
     }
 
+    /** Saves an edited copy next to the originals; the original file is never touched. */
+    fun saveEdited(bitmap: Bitmap): Uri {
+        val name = "ONYX_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + "_edit.jpg"
+        return write(name, "image/jpeg") { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            ?: error("Couldn't create the file")
+    }
+
     /** The newest Onyx photo, for the gallery button on launch. */
     fun latest(): Pair<Uri, Bitmap?>? {
         val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.MIME_TYPE)

@@ -31,7 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-enum class Screen { CAMERA, SETTINGS }
+enum class Screen { CAMERA, SETTINGS, EDITOR }
 
 data class UiState(
     val lenses: List<Lens> = emptyList(),
@@ -120,7 +120,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 val state = _ui.value
                 val lens = state.lens ?: return@withLock
                 val tex = texture
-                if (!resumed || tex == null) {
+                // The camera rests while the editor is open.
+                if (!resumed || tex == null || state.screen == Screen.EDITOR) {
                     if (startedKey != null) { engine.stop(); startedKey = null }
                     return@withLock
                 }
@@ -243,6 +244,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun show(screen: Screen) = _ui.update { it.copy(screen = screen) }
+    fun show(screen: Screen) {
+        _ui.update { it.copy(screen = screen) }
+        sync()
+    }
+
+    fun toast(text: String) = _ui.update { it.copy(message = text) }
     fun dismissMessage() = _ui.update { it.copy(message = null) }
 }

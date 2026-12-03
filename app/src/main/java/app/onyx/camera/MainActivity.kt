@@ -3,6 +3,7 @@ package app.onyx.camera
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.OrientationEventListener
@@ -17,6 +18,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -34,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -42,6 +46,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.onyx.camera.data.AppSettings
+import app.onyx.camera.editor.EditorScreen
+import app.onyx.camera.editor.EditorViewModel
 import app.onyx.camera.ui.CameraScreen
 import app.onyx.camera.ui.CameraViewModel
 import app.onyx.camera.ui.Screen
@@ -54,6 +60,7 @@ import app.onyx.camera.ui.theme.OnyxTheme
 class MainActivity : ComponentActivity() {
 
     private val vm: CameraViewModel by viewModels()
+    private val editor: EditorViewModel by viewModels()
     private lateinit var orientation: OrientationEventListener
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -87,9 +94,11 @@ class MainActivity : ComponentActivity() {
     private fun App(s: AppSettings) {
         val ui by vm.ui.collectAsStateWithLifecycle()
         val readout by vm.readout.collectAsStateWithLifecycle()
+        val editorState by editor.state.collectAsStateWithLifecycle()
         val inSettings = ui.screen == Screen.SETTINGS
-        // The camera stays alive under Settings, pushed back slightly for depth.
-        val depth by animateFloatAsState(if (inSettings) 0.94f else 1f, Motion.gentle(), label = "depth")
+        val inEditor = ui.screen == Screen.EDITOR
+        // The camera stays under Settings and the editor, pushed back slightly for depth.
+        val depth by animateFloatAsState(if (inSettings || inEditor) 0.94f else 1f, Motion.gentle(), label = "depth")
 
         Box(Modifier.fillMaxSize().background(LocalOnyx.current.bg)) {
             Box(Modifier.graphicsLayer { scaleX = depth; scaleY = depth; alpha = 0.4f + 0.6f * ((depth - 0.94f) / 0.06f) }) {
@@ -102,12 +111,25 @@ class MainActivity : ComponentActivity() {
             ) {
                 SettingsScreen(vm, s, ui)
             }
+            // The editor grows out of the thumbnail in the bottom-left corner.
+            AnimatedVisibility(
+                visible = inEditor,
+                enter = scaleIn(Motion.bouncy(), initialScale = 0.15f, transformOrigin = TransformOrigin(0.12f, 0.93f)) + fadeIn(Motion.fade(160)),
+                exit = scaleOut(Motion.snappy(), targetScale = 0.15f, transformOrigin = TransformOrigin(0.12f, 0.93f)) + fadeOut(Motion.fade(200)),
+            ) {
+                EditorScreen(editor, editorState, onClose = { vm.show(Screen.CAMERA) })
+            }
         }
     }
 
     private fun openLastPhoto() {
-        val uri = vm.ui.value.lastUri ?: return
-        // The Onyx editor comes next; until then open the photo in the system viewer.
+        val uri = vm.ui.value.lastUri ?: run { vm.toast("No photos yet"); return }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            editor.open(uri)
+            vm.show(Screen.EDITOR)
+            return
+        }
+        // Older Android can't run the GPU editor; fall back to the system viewer.
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
