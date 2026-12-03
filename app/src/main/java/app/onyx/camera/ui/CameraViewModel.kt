@@ -13,6 +13,9 @@ import app.onyx.camera.camera.Lens
 import app.onyx.camera.camera.ManualControls
 import app.onyx.camera.camera.PhoneProfile
 import app.onyx.camera.camera.Saver
+import app.onyx.camera.camera.ZoomBase
+import app.onyx.camera.camera.ZoomMath
+import app.onyx.camera.camera.ZoomPick
 import app.onyx.camera.camera.Clip
 import app.onyx.camera.camera.ClipStore
 import app.onyx.camera.camera.GyroLogger
@@ -80,6 +83,14 @@ data class UiState(
     val rackA: Float? = null,
     val rackB: Float? = null,
     val pulling: Boolean = false,
+    // ---- zoom ----
+    /** Zoom relative to the main lens (0.6, 1, 2.4, 10…): the one source of truth; the lens follows it. */
+    val zoom: Float = 1f,
+    val zoomBases: List<ZoomBase> = emptyList(),
+    /** Lens buttons, as zoom values. */
+    val zoomStops: List<Float> = emptyList(),
+    val minZoom: Float = 1f,
+    val maxZoom: Float = 1f,
 ) {
     val backLenses get() = lenses.filter { !it.front }
     val lens: Lens? get() = if (front) lenses.firstOrNull { it.front } else backLenses.getOrNull(backIndex)
@@ -120,7 +131,23 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val idx = back.indexOfFirst { it.key == last }.takeIf { it >= 0 }
             ?: back.indexOfFirst { kotlin.math.abs(it.multiplier - 1f) < 0.1f }.coerceAtLeast(0)
         val mode = if (s.resume) s.mode(s.lastMode) else BuiltInModes.PHOTO
-        _ui.update { it.copy(lenses = lenses, backIndex = idx, front = front, mode = mode) }
+        // Zoom: lenses that can carry the picture (real lenses, not "main at 10x" stand-ins), and their reach.
+        val bases = back.mapIndexedNotNull { i, l ->
+            if (!l.physical) return@mapIndexedNotNull null
+            val r = withContext(Dispatchers.Default) { engine.zoomRange(l) }
+            ZoomBase(i, l.multiplier, r.start, r.endInclusive)
+        }
+        val stops = back.map { it.multiplier }
+        val minZ = (bases.map { it.multiplier * it.digitalMin } + stops).minOrNull() ?: 1f
+        val maxZ = ((bases.map { it.multiplier * it.digitalMax } + stops).maxOrNull() ?: 1f).coerceAtMost(100f)
+        val startZoom = back.getOrNull(idx)?.multiplier ?: 1f
+        val pick = if (bases.isNotEmpty()) ZoomMath.pick(startZoom, bases) else ZoomPick(idx, 1f)
+        _ui.update {
+            it.copy(
+                lenses = lenses, backIndex = pick.index, front = front, mode = mode,
+                zoom = startZoom, zoomBases = bases, zoomStops = stops, minZoom = minZ, maxZoom = maxZ,
+            )
+        }
         loadLookCube(mode)
         startedKey = null
     }
@@ -213,6 +240,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         engine.update(proc, ctl, manual, night)
                     }
+                    engine.setDigitalZoom(digitalFor(_ui.value))
                 } catch (e: Exception) {
                     startedKey = null
                     _ui.update { it.copy(message = "Camera: ${e.message ?: e.javaClass.simpleName}") }
@@ -221,13 +249,64 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Tapping a lens button glides the zoom to that lens. */
     fun selectLens(i: Int) {
         val st = _ui.value
-        if (busyRecording()) return
-        if (!st.front && i == st.backIndex) return
-        _ui.update { it.copy(backIndex = i, front = false, focus = null, controls = it.controls.copy(focusDiopters = null)) }
-        rememberLens()
-        sync()
+        val target = st.backLenses.getOrNull(i)?.multiplier ?: return
+        if (st.front) _ui.update { it.copy(front = false) }
+        animateZoomTo(target)
+    }
+
+    private var zoomJob: kotlinx.coroutines.Job? = null
+
+    /** Glides to [target] in log steps (each doubling takes the same time), switching lenses on the way. */
+    fun animateZoomTo(target: Float, ms: Long = 260) {
+        zoomJob?.cancel()
+        val from = _ui.value.zoom
+        zoomJob = viewModelScope.launch {
+            val start = System.nanoTime()
+            while (true) {
+                val t = ((System.nanoTime() - start) / 1e6f / ms).coerceIn(0f, 1f)
+                val e = androidx.compose.animation.core.FastOutSlowInEasing.transform(t)
+                setZoom(from * kotlin.math.exp(kotlin.math.ln(target / from) * e))
+                if (t >= 1f) break
+                kotlinx.coroutines.delay(16)
+            }
+        }
+    }
+
+    /** Pinch: multiply the zoom. */
+    fun pinchZoom(factor: Float) { zoomJob?.cancel(); setZoom(_ui.value.zoom * factor) }
+
+    /**
+     * Sets the zoom. The best lens for it is chosen and the rest is digital. While recording the
+     * lens can't change (that would cut the clip), so zoom stays within the current one.
+     */
+    fun setZoom(z: Float) {
+        val st = _ui.value
+        if (st.front || st.zoomBases.isEmpty()) return
+        val bases = if (st.recording) st.zoomBases.filter { it.index == st.backIndex } else st.zoomBases
+        if (bases.isEmpty()) return
+        val p = ZoomMath.pick(z.coerceIn(st.minZoom, st.maxZoom), bases)
+        val base = bases.first { it.index == p.index }
+        val zoom = base.multiplier * p.digital
+        val lensChanged = p.index != st.backIndex
+        _ui.update {
+            it.copy(
+                zoom = zoom, backIndex = p.index,
+                focus = if (lensChanged) null else it.focus,
+                controls = if (lensChanged) it.controls.copy(focusDiopters = null) else it.controls,
+            )
+        }
+        if (lensChanged) { rememberLens(); sync() }
+        else viewModelScope.launch { camLock.withLock { engine.setDigitalZoom(p.digital) } }
+    }
+
+    /** Digital zoom the current lens needs for the current zoom value. */
+    private fun digitalFor(st: UiState): Float {
+        if (st.front) return 1f
+        val base = st.zoomBases.firstOrNull { it.index == st.backIndex } ?: return 1f
+        return (st.zoom / base.multiplier).coerceIn(base.digitalMin, base.digitalMax)
     }
 
     fun flip() {
@@ -246,20 +325,15 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setMode(m: ShootMode) {
         if (m.id == _ui.value.mode.id || busyRecording()) return
+        // A mode can open on its own lens.
+        val lensZoom = m.lens?.let { k -> _ui.value.backLenses.firstOrNull { it.key == k }?.multiplier }
         _ui.update { st ->
-            // A mode can open on its own lens.
-            val idx = m.lens?.let { k -> st.backLenses.indexOfFirst { it.key == k } }?.takeIf { it >= 0 }
-            st.copy(
-                mode = m,
-                sheetOpen = false,
-                editingStrip = false,
-                backIndex = idx ?: st.backIndex,
-                front = if (idx != null) false else st.front,
-            )
+            st.copy(mode = m, sheetOpen = false, editingStrip = false, front = if (lensZoom != null) false else st.front)
         }
         loadLookCube(m)
         viewModelScope.launch { repo.update { it.copy(lastMode = m.id) } }
         sync()
+        lensZoom?.let { animateZoomTo(it) }
     }
 
     private fun loadLookCube(m: ShootMode) {

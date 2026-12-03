@@ -36,22 +36,23 @@ data class OnyxColors(
     val viewfinder: Color,
 )
 
-val LocalOnyx = staticCompositionLocalOf { dark(Accent.CYAN) }
+val LocalOnyx = staticCompositionLocalOf { dark(Accent.WHITE) }
 
 private fun dark(a: Accent) = OnyxColors(
     isDark = true,
-    bg = Color(0xFF07090B),
-    surface = Color(0xFF13181C),
-    surface2 = Color(0xFF1E262A),
-    line = Color(0xFF2A3236),
-    text = Color(0xFFE8EEF0),
-    textDim = Color(0xFFB9C4C8),
-    textFaint = Color(0xFF8A979C),
+    bg = Color(0xFF000000), // true black
+    // Neutral greys: no tint, so white light reads clean on black.
+    surface = Color(0xFF121214),
+    surface2 = Color(0xFF1C1C1F),
+    line = Color(0xFF2C2C30),
+    text = Color(0xFFF2F2F3),
+    textDim = Color(0xFFBDBDC2),
+    textFaint = Color(0xFF8E8E94),
     accent = Color(a.dark),
-    onAccent = Color(0xFF06272C),
-    accentSoft = Color(a.dark).copy(alpha = 0.16f),
-    glass = Color(0xE611161A),
-    viewfinder = Color(0xFF1A2024),
+    onAccent = if (a == Accent.WHITE) Color(0xFF000000) else Color(0xFF06272C),
+    accentSoft = Color(a.dark).copy(alpha = if (a == Accent.WHITE) 0.12f else 0.16f),
+    glass = Color(0xD9101012),
+    viewfinder = Color(0xFF0A0A0B),
 )
 
 private fun light(a: Accent) = OnyxColors(

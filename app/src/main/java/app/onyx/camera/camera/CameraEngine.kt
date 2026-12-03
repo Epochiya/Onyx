@@ -193,6 +193,23 @@ class CameraEngine(context: Context) {
         rawActive = false
     }
 
+    /** Smooth digital zoom on top of the current lens (1 = none). */
+    @Volatile private var digital = 1f
+
+    /** Changes digital zoom without restarting the camera. */
+    suspend fun setDigitalZoom(d: Float) = withContext(dispatcher) {
+        if (d == digital) return@withContext
+        digital = d
+        repeat()
+    }
+
+    /** How far a lens can be cropped digitally. A physical-lens stream can't be. */
+    fun zoomRange(l: Lens): ClosedFloatingPointRange<Float> {
+        if (l.physicalId != null) return 1f..1f
+        val r = runCatching { manager.getCameraCharacteristics(l.cameraId).get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) }.getOrNull()
+        return if (r != null) r.lower..r.upper else 1f..1f
+    }
+
     /** Which lens is really streaming, for the UI: true when a hidden physical lens is in use. */
     val streamingPhysical get() = physicalId != null
 
@@ -482,7 +499,10 @@ class CameraEngine(context: Context) {
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         b.set(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_DISABLED)
         b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-        if (zoom != 1f) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
+        // Lens zoom ratio times the smooth digital zoom from the zoom control, within what the camera allows.
+        val wanted = if (physicalId != null) 1f else zoom * digital
+        val zr = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { wanted.coerceIn(it.lower, it.upper) } ?: 1f
+        if (zr != 1f) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zr)
         videoSpec?.let { vs -> applyVideo(b, c, vs) }
 
         // --- processing: off unless enabled for this lens ---

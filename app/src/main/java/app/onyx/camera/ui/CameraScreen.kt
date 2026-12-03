@@ -12,6 +12,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.heightIn
+import app.onyx.camera.ui.components.ZoomControl
 import androidx.compose.runtime.CompositionLocalProvider
 import app.onyx.camera.ui.fx.LivingBackground
 import app.onyx.camera.ui.fx.LocalBackdrop
@@ -152,11 +156,11 @@ fun CameraScreen(
             }
         }
 
-        // ---- viewfinder + floating controls ----
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        // ---- viewfinder area: a fixed height; nothing in it moves when panels come and go ----
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
             Viewfinder(
                 // The frame reshapes to 16:9 for video.
-                modifier = Modifier.fillMaxWidth().aspectRatio(frameRatio),
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().aspectRatio(frameRatio, matchHeightConstraintsFirst = false),
                 grid = s.grid,
                 focus = ui.focus,
                 captureKey = ui.captureCount,
@@ -169,71 +173,76 @@ fun CameraScreen(
                 onTexture = vm::onTexture,
                 onTap = vm::tapFocus,
                 onLongPress = vm::clearFocus,
+                onPinch = vm::pinchZoom,
             ) {
-                ReadoutChip(ui, readout, Modifier.align(Alignment.TopEnd).padding(12.dp))
-                if (ui.mode.isVideo) CineHud(ui, ui.mode.videoSpec)
+                // Video shows its own status line (with the readout in it), so they never collide.
+                if (ui.mode.isVideo) CineHud(ui, ui.mode.videoSpec, readout)
+                else ReadoutChip(ui, readout, Modifier.align(Alignment.TopEnd).padding(12.dp))
             }
 
+            // Fixed slots at the bottom of the area: zoom above, the mode's controls below.
+            // They never shift; the Advanced sheet slides over them instead.
+            val sheetUp = ui.sheetOpen && !ui.editingStrip
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .graphicsLayer { translationY = (1f - bottomIn.value) * bottomShift; alpha = bottomIn.value.coerceIn(0f, 1f) }
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .testTag("bottom_slots"),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                if (!ui.front) {
-                    Box(Modifier.parallax(9.dp)) { LensPills(ui.backLenses.map { it.label }, ui.backIndex, vm::selectLens) }
-                    Spacer(Modifier.height(10.dp))
-                }
-                AnimatedVisibility(
-                    visible = ui.sheetOpen && !ui.editingStrip,
-                    enter = slideInVertically(Motion.sheet) { it } + fadeIn(Motion.fade()),
-                    exit = slideOutVertically(Motion.sheet) { it } + fadeOut(Motion.fade()),
-                ) {
-                    AdvancedSheet(vm, ui, readout)
-                }
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg.copy(alpha = 0.7f), c.bg.copy(alpha = 0.55f)), startY = 0f, endY = 40f)),
-                ) {
-                    // Cine: set two focus points, then pull between them.
-                    AnimatedVisibility(
-                        visible = ui.mode.base == app.onyx.camera.data.Base.CINE && !ui.editingStrip,
-                        enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade()),
-                        exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
-                    ) { RackFocusRow(vm, ui) }
-                    // Each mode brings its own controls; Photo brings none.
-                    val noise = ui.mode.noise ?: proc?.noise ?: Level.OFF
-                    val sharpen = ui.mode.sharpen ?: proc?.sharpen ?: Level.OFF
-                    AnimatedVisibility(
-                        visible = ui.mode.strip.isNotEmpty() || ui.editingStrip,
-                        enter = expandVertically(Motion.snappy()) + fadeIn(Motion.fade()),
-                        exit = shrinkVertically(Motion.snappy()) + fadeOut(Motion.fade(120)),
-                    ) {
-                        AnimatedContent(
-                            targetState = ui.editingStrip,
-                            transitionSpec = { fadeIn(Motion.fade(200)) togetherWith fadeOut(Motion.fade(120)) },
-                            label = "strip",
-                        ) { editing ->
-                            if (editing) StripEditor(vm, ui) else ControlStrip(vm, ui, readout, noise, sharpen)
-                        }
-                    }
-                    val modes = s.modes
-                    var menuFor by remember { mutableStateOf<ShootMode?>(null) }
-                    Box {
-                        ModeRow(
-                            modes.map { it.label } + "+ MODE",
-                            modes.indexOfFirst { it.id == ui.mode.id }.coerceAtLeast(0),
-                            onSelect = { i -> if (i == modes.size) vm.newMode() else vm.setMode(modes[i]) },
-                            onLongPress = { i -> modes.getOrNull(i)?.let { menuFor = it } },
+                val zoomAlpha by animateFloatAsState(if (ui.front || sheetUp || ui.editingStrip) 0f else 1f, Motion.snappy(), label = "zoomAlpha")
+                Box(Modifier.height(64.dp).fillMaxWidth().graphicsLayer { alpha = zoomAlpha }, contentAlignment = Alignment.Center) {
+                    if (!ui.front && zoomAlpha > 0.01f) {
+                        ZoomControl(
+                            zoom = ui.zoom, stops = ui.zoomStops, min = ui.minZoom, max = ui.maxZoom,
+                            onZoom = vm::setZoom, onSelectStop = vm::selectLens,
+                            modifier = Modifier.parallax(9.dp),
                         )
-                        ModeMenu(menuFor, onDismiss = { menuFor = null }, vm = vm)
+                    }
+                }
+                // Each mode brings its own controls; Photo brings none. The slot keeps its height either way.
+                val noise = ui.mode.noise ?: proc?.noise ?: Level.OFF
+                val sharpen = ui.mode.sharpen ?: proc?.sharpen ?: Level.OFF
+                Box(Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("strip_slot"), contentAlignment = Alignment.BottomCenter) {
+                    AnimatedContent(
+                        targetState = if (ui.editingStrip) 2 else if (ui.mode.strip.isNotEmpty()) 1 else 0,
+                        transitionSpec = { (fadeIn(Motion.fade(200)) + slideInVertically(Motion.snappy()) { it / 3 }) togetherWith fadeOut(Motion.fade(120)) },
+                        label = "strip",
+                    ) { which ->
+                        when (which) {
+                            2 -> StripEditor(vm, ui)
+                            1 -> ControlStrip(vm, ui, readout, noise, sharpen)
+                            else -> Spacer(Modifier.fillMaxWidth().height(56.dp))
+                        }
                     }
                 }
             }
 
+            // The Advanced sheet rises over the slots.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = sheetUp,
+                enter = slideInVertically(Motion.sheet) { it } + fadeIn(Motion.fade()),
+                exit = slideOutVertically(Motion.sheet) { it } + fadeOut(Motion.fade()),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 60.dp),
+            ) {
+                AdvancedSheet(vm, ui, readout)
+            }
+
             MessageToast(ui.message, vm::dismissMessage, Modifier.align(Alignment.TopCenter).padding(top = 56.dp))
+        }
+
+        // ---- mode carousel: its own row, always in the same place ----
+        val modes = s.modes
+        var menuFor by remember { mutableStateOf<ShootMode?>(null) }
+        Box(Modifier.fillMaxWidth().graphicsLayer { alpha = bottomIn.value.coerceIn(0f, 1f) }) {
+            ModeRow(
+                modes.map { it.label } + "+ MODE",
+                modes.indexOfFirst { it.id == ui.mode.id }.coerceAtLeast(0),
+                onSelect = { i -> if (i == modes.size) vm.newMode() else vm.setMode(modes[i]) },
+                onLongPress = { i -> modes.getOrNull(i)?.let { menuFor = it } },
+            )
+            ModeMenu(menuFor, onDismiss = { menuFor = null }, vm = vm)
         }
 
         // ---- shutter row ----
@@ -311,6 +320,7 @@ private fun stripLabel(item: StripItem, ui: UiState, readout: Readout, noise: Le
         StripItem.WB -> manualOr(ControlKind.WB, "AWB")
         StripItem.FOCUS -> manualOr(ControlKind.FOCUS, "AF")
         StripItem.ADVANCED -> if (ui.sheetOpen) "Close" else "Advanced"
+        StripItem.RACK -> "Rack"
     }
 }
 
@@ -324,6 +334,7 @@ private fun stripAction(item: StripItem, vm: CameraViewModel) {
         StripItem.WB -> vm.openControl(ControlKind.WB)
         StripItem.FOCUS -> vm.openControl(ControlKind.FOCUS)
         StripItem.ADVANCED -> vm.toggleSheet()
+        StripItem.RACK -> vm.pullFocus()
     }
 }
 
@@ -351,7 +362,8 @@ private fun ControlStrip(vm: CameraViewModel, ui: UiState, readout: Readout, noi
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items.filter { it != StripItem.ADVANCED }.forEach { item ->
-                Pill(stripLabel(item, ui, readout, noise, sharpen)) { stripAction(item, vm) }
+                if (item == StripItem.RACK) RackPills(vm, ui)
+                else Pill(stripLabel(item, ui, readout, noise, sharpen)) { stripAction(item, vm) }
             }
         }
         if (StripItem.ADVANCED in items) {
@@ -612,19 +624,12 @@ private fun MessageToast(message: String?, onDismiss: () -> Unit, modifier: Modi
     }
 }
 
-/** Rack focus: mark A and B with the focus dial, then glide between them. */
+/** Rack focus in the strip: mark A and B with the focus dial, then pull between them. */
 @Composable
-private fun RackFocusRow(vm: CameraViewModel, ui: UiState) {
+private fun RackPills(vm: CameraViewModel, ui: UiState) {
     fun label(d: Float?) = d?.let { ControlRanges.formatFocus(it) } ?: "Set"
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Pill("A · ${label(ui.rackA)}", filled = false, onClick = vm::setRackA)
-        Pill("B · ${label(ui.rackB)}", filled = false, onClick = vm::setRackB)
-        Spacer(Modifier.weight(1f))
-        val ready = ui.rackA != null && ui.rackB != null && !ui.pulling
-        Pill(if (ui.pulling) "Pulling…" else "Pull focus", filled = ready) { vm.pullFocus() }
-    }
+    Pill("A · ${label(ui.rackA)}", onClick = vm::setRackA)
+    Pill("B · ${label(ui.rackB)}", onClick = vm::setRackB)
+    val ready = ui.rackA != null && ui.rackB != null && !ui.pulling
+    Pill(if (ui.pulling) "Pulling…" else "Pull", filled = ready) { vm.pullFocus() }
 }

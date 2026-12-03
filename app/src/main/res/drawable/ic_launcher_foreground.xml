@@ -1,8 +1,36 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#5EC8D8" android:strokeWidth="4" android:fillColor="#00000000"
-        android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
-    <path android:fillColor="#E8EEF0"
-        android:pathData="M54,44a10,10 0,1 1,0 20a10,10 0,1 1,0 -20z" />
+    <!-- Soft white glow around the lens -->
+    <path android:strokeColor="#14FFFFFF" android:strokeWidth="10" android:fillColor="#00000000"
+        android:pathData="M54,23a31,31 0,1 1,0 62a31,31 0,1 1,0 -62z" />
+    <path android:strokeColor="#26FFFFFF" android:strokeWidth="5" android:fillColor="#00000000"
+        android:pathData="M54,23a31,31 0,1 1,0 62a31,31 0,1 1,0 -62z" />
+    <!-- Lens body -->
+    <path android:fillColor="#0B0B0D" android:pathData="M54,25a29,29 0,1 1,0 58a29,29 0,1 1,0 -58z" />
+    <!-- Seven iris blades, the same geometry as the intro -->
+    <group>
+        <clip-path android:pathData="M54,30.00a24.00,24.00 0,1 1,0 48.00a24.00,24.00 0,1 1,0 -48.00z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M66.22,58.94L81.64,50.93L69.95,79.86L57.76,66.63Z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M57.76,66.63L73.63,73.70L43.73,82.60L46.47,64.81Z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M46.47,64.81L50.84,81.63L25.24,63.80L40.85,54.85Z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M40.85,54.85L30.43,68.76L28.41,37.62L45.13,44.25Z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M45.13,44.25L27.76,44.77L50.85,23.78L56.09,40.99Z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M56.09,40.99L44.86,27.73L75.66,32.69L65.48,47.53Z" />
+        <path android:fillColor="#2B2B30" android:strokeColor="#000000" android:strokeWidth="0.6"
+            android:pathData="M65.48,47.53L68.84,30.48L84.17,57.65L66.22,58.94Z" />
+    </group>
+    <!-- Open aperture -->
+    <path android:fillColor="#000000" android:pathData="M54,41.09a12.91,12.91 0,1 1,0 25.82a12.91,12.91 0,1 1,0 -25.82z" />
+    <!-- White rim and a small glint -->
+    <path android:strokeColor="#F4F6F7" android:strokeWidth="2.6" android:fillColor="#00000000"
+        android:pathData="M54,25a29,29 0,1 1,0 58a29,29 0,1 1,0 -58z" />
+    <path android:strokeColor="#66FFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:fillColor="#00000000"
+        android:pathData="M43,40a17,17 0,0 1,9 -6" />
 </vector>

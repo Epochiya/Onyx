@@ -69,6 +69,8 @@ enum class StripItem(val label: String, val manualOnly: Boolean) {
     WB("White balance", true),
     FOCUS("Focus", true),
     ADVANCED("Advanced", true),
+    // Cine: mark focus A and B, then pull between them.
+    RACK("Rack focus", true),
 }
 
 /**
@@ -162,12 +164,12 @@ object BuiltInModes {
     val CINE = ShootMode(
         "cine", "Cine", true, Base.CINE,
         video = VideoSpec(fps = 24, shutter180 = true, guides239 = true),
-        strip = listOf(StripItem.WB, StripItem.FOCUS, StripItem.ADVANCED),
+        strip = listOf(StripItem.RACK, StripItem.WB, StripItem.FOCUS, StripItem.ADVANCED),
     )
     val CINE_LOG = ShootMode(
         "cine_log", "Cine Log", true, Base.CINE,
         video = VideoSpec(fps = 24, log = true, shutter180 = true, guides239 = true),
-        strip = listOf(StripItem.WB, StripItem.FOCUS, StripItem.ADVANCED),
+        strip = listOf(StripItem.RACK, StripItem.WB, StripItem.FOCUS, StripItem.ADVANCED),
     )
 
     /** Order in the carousel. Photo sits in the middle by default. */

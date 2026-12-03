@@ -58,7 +58,7 @@ private val Chip = Color(0x99000000)
 
 /** On-viewfinder overlay for video modes. */
 @Composable
-fun BoxScope.CineHud(ui: UiState, spec: VideoSpec) {
+fun BoxScope.CineHud(ui: UiState, spec: VideoSpec, readout: app.onyx.camera.camera.Readout = app.onyx.camera.camera.Readout()) {
     // 2.39:1 guides: the frame's long side is the screen's height (hold the phone sideways).
     if (spec.guides239) Canvas(Modifier.fillMaxSize()) {
         val inner = size.height / 2.39f
@@ -93,6 +93,11 @@ fun BoxScope.CineHud(ui: UiState, spec: VideoSpec) {
                 "STBY · ${spec.summary}", color = Color(0xFFDDE5E8), fontSize = 11.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(Chip).padding(horizontal = 10.dp, vertical = 6.dp),
             )
+            // Exposure on its own line under the status, so the two never overlap.
+            val iso = (if (ui.manual) ui.controls.iso else null) ?: readout.iso
+            val exp = (if (ui.manual) ui.controls.exposureNs else null) ?: readout.exposureNs
+            val line = listOfNotNull(iso?.let { "ISO $it" }, exp?.let { app.onyx.camera.camera.ControlRanges.formatShutter(it) }, ui.controls.kelvin?.takeIf { ui.manual }?.let { "${it}K" } ?: "AWB").joinToString(" · ")
+            Text(line, color = Color(0xFFDDE5E8), fontSize = 11.sp, modifier = Modifier.background(Chip, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
             if (spec.log && !ui.logActive) {
                 Text("Log not supported here · recording normal", color = Color(0xFFF0B45A), fontSize = 11.sp, modifier = Modifier.background(Chip, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
             } else if (ui.logActive) {
@@ -105,7 +110,7 @@ fun BoxScope.CineHud(ui: UiState, spec: VideoSpec) {
     if (ui.recording) AudioMeters(ui.level, Modifier.align(Alignment.CenterEnd).padding(end = 10.dp))
 
     // Bottom: warnings drop in when they matter.
-    Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 132.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AnimatedVisibility(ui.ndWarning, enter = slideInVertically(Motion.snappy()) { it } + fadeIn(), exit = slideOutVertically(Motion.snappy()) { it } + fadeOut()) {
             Warning("Too bright for 180° · add an ND filter")
         }

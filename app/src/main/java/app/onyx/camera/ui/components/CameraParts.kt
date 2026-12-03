@@ -26,6 +26,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -60,6 +61,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.platform.testTag
 import app.onyx.camera.ui.fx.backdropSource
 import app.onyx.camera.ui.fx.glass
 import app.onyx.camera.ui.fx.breathingGlow
@@ -97,10 +100,12 @@ fun Viewfinder(
     onTexture: (SurfaceTexture?) -> Unit,
     onTap: (Float, Float) -> Unit,
     onLongPress: () -> Unit,
+    onPinch: (Float) -> Unit = {},
     overlay: @Composable BoxScope.() -> Unit,
 ) {
     val c = LocalOnyx.current
     val textureCb by rememberUpdatedState(onTexture)
+    val pinchCb by rememberUpdatedState(onPinch)
     val curtain = remember { Animatable(1f) }
     val shutterDim = remember { Animatable(0f) }
     val gridAlpha by animateFloatAsState(if (grid) 1f else 0f, tween(250), label = "grid")
@@ -169,6 +174,10 @@ fun Viewfinder(
             Modifier
                 .fillMaxSize()
                 .pointerTaps(onTap, onLongPress)
+                // Two fingers: pinch to zoom (one finger stays free for tap to focus).
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, _, zoomChange, _ -> if (zoomChange != 1f) pinchCb(zoomChange) }
+                }
                 .drawBehind {
                     if (gridAlpha > 0f) {
                         val col = Color.White.copy(alpha = 0.22f * gridAlpha)
@@ -304,7 +313,12 @@ fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit, onLongP
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Row(Modifier.offset(x = shift), horizontalArrangement = Arrangement.Center) {
+        // The row may be far wider than the screen: let it be, centred, then slide it so the
+        // chosen mode sits in the middle. (Squeezing it to the screen pushed modes off the edge.)
+        Row(
+            Modifier.wrapContentWidth(unbounded = true).offset(x = shift).testTag("mode_row"),
+            horizontalArrangement = Arrangement.Center,
+        ) {
             modes.forEachIndexed { i, m ->
                 val on = i == selected
                 val fg by animateColorAsState(if (on) c.accent else c.textFaint, Motion.snappy(), label = "modeFg")
@@ -312,6 +326,7 @@ fun ModeRow(modes: List<String>, selected: Int, onSelect: (Int) -> Unit, onLongP
                 Box(
                     Modifier
                         .size(width = itemW.dp, height = 40.dp)
+                        .testTag("mode_$i")
                         .graphicsLayer { scaleX = s; scaleY = s }
                         .semantics { contentDescription = m.lowercase() + " mode" }
                         .pointerInput(i, on) {

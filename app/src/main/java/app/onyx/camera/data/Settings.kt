@@ -29,6 +29,8 @@ enum class Level(val label: String) {
 enum class ThemeMode(val label: String) { DARK("Dark"), LIGHT("Light"), SYSTEM("System") }
 
 enum class Accent(val label: String, val dark: Long, val light: Long) {
+    // The default: white light on black.
+    WHITE("White", 0xFFF4F6F7, 0xFF141A1D),
     CYAN("Cyan", 0xFF5EC8D8, 0xFF0B7285),
     VIOLET("Violet", 0xFF9C8CF0, 0xFF5B4BC4),
     AMBER("Amber", 0xFFF0B45A, 0xFF9A5B00),
@@ -52,7 +54,7 @@ data class Processing(
 data class AppSettings(
     val format: PhotoFormat = PhotoFormat.RAW_JPEG,
     val theme: ThemeMode = ThemeMode.DARK,
-    val accent: Accent = Accent.CYAN,
+    val accent: Accent = Accent.WHITE,
     val grid: Boolean = true,
     val volumeShutter: Boolean = true,
     val resume: Boolean = true,
@@ -97,6 +99,7 @@ class SettingsRepository(private val context: Context) {
         val customModes = stringPreferencesKey("custom_modes")
         val stripLayouts = stringPreferencesKey("strip_layouts")
         val clipCounter = androidx.datastore.preferences.core.intPreferencesKey("clip_counter")
+        val lookV2 = booleanPreferencesKey("look_v2")
     }
 
     val settings: Flow<AppSettings> = context.store.data.map { it.toSettings() }
@@ -104,7 +107,8 @@ class SettingsRepository(private val context: Context) {
     private fun Preferences.toSettings() = AppSettings(
         format = enum(K.format, PhotoFormat.RAW_JPEG),
         theme = enum(K.theme, ThemeMode.DARK),
-        accent = enum(K.accent, Accent.CYAN),
+        // Installs from before the black-and-white look switch to it once.
+        accent = if (this[K.lookV2] != true) Accent.WHITE else enum(K.accent, Accent.WHITE),
         grid = this[K.grid] ?: true,
         volumeShutter = this[K.volume] ?: true,
         resume = this[K.resume] ?: true,
@@ -135,6 +139,7 @@ class SettingsRepository(private val context: Context) {
             p[K.customModes] = ShootMode.listToJson(n.customModes)
             p[K.stripLayouts] = n.stripLayouts.entries.joinToString(";") { (k, v) -> k + "=" + v.joinToString(",") { it.name } }
             p[K.clipCounter] = n.clipCounter
+            p[K.lookV2] = true
         }
     }
 
