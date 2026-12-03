@@ -140,10 +140,14 @@ fun LaunchSequence(
     LaunchedEffect(stage, cameraReady) {
         if (stage == Stage.WAITING && cameraReady) {
             stage = Stage.OPEN
-            launch { lensOpen.animateTo(1f, tween(500)) }
-            launch { lensLift.animateTo(0f, tween(450, easing = FastOutSlowInEasing)) }
-            reveal.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
-            onFinished(choice)
+            // Run the finale in the screen's own scope: changing `stage` restarts this effect,
+            // which used to cancel the reveal before it could hand over to the camera.
+            scope.launch {
+                launch { lensOpen.animateTo(1f, tween(500)) }
+                launch { lensLift.animateTo(0f, tween(450, easing = FastOutSlowInEasing)) }
+                reveal.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
+                onFinished(choice)
+            }
         }
     }
 
@@ -152,11 +156,9 @@ fun LaunchSequence(
     val pulse by breath.animateFloat(0f, 1f, infiniteRepeatable(tween(5200, easing = LinearEasing), RepeatMode.Reverse), label = "pulse")
     val drift by breath.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(14000, easing = LinearEasing)), label = "drift")
     val swell by breath.animateFloat(0f, (2 * PI).toFloat(), infiniteRepeatable(tween(4200, easing = LinearEasing)), label = "swell")
-    var time by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(Unit) {
-        val start = withFrameNanos { it }
-        while (true) withFrameNanos { time = (it - start) / 1e9f }
-    }
+    // Seconds since the intro began, for the specks and rings. A standard infinite animation,
+    // so the system (and tests) can pause it like any other.
+    val time by breath.animateFloat(0f, 3600f, infiniteRepeatable(tween(3_600_000, easing = LinearEasing)), label = "time")
     val specks = remember { List(34) { Speck(Random(it * 7919)) } }
 
     Box(
