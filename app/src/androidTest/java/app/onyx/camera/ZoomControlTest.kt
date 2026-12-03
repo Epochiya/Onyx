@@ -71,11 +71,11 @@ class ZoomControlTest {
     @Test
     fun draggingLeftZoomsIn_rightZoomsOut() {
         show(2f)
-        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + 120f, endX = centerX - 120f, durationMillis = 900) }
+        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + width * 0.3f, endX = centerX - width * 0.3f, durationMillis = 900) }
         compose.waitForIdle()
         val zoomedIn = zoom
         assertTrue("expected more than 2x, got $zoomedIn", zoomedIn > 2.05f)
-        compose.onNodeWithTag("zoom").performTouchInput { swipeRight(startX = centerX - 120f, endX = centerX + 120f, durationMillis = 900) }
+        compose.onNodeWithTag("zoom").performTouchInput { swipeRight(startX = centerX - width * 0.3f, endX = centerX + width * 0.3f, durationMillis = 900) }
         compose.waitForIdle()
         assertTrue("expected less than $zoomedIn, got $zoom", zoom < zoomedIn)
     }
@@ -84,7 +84,7 @@ class ZoomControlTest {
     fun dragOpensTheRuler_whichFoldsBackWhenLeftAlone() {
         show()
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + 60f, endX = centerX - 60f, durationMillis = 600) }
+        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + width * 0.25f, endX = centerX - width * 0.25f, durationMillis = 600) }
         compose.mainClock.advanceTimeBy(400)
         compose.onNodeWithTag("zoom_ruler").assertExists()
         compose.mainClock.advanceTimeBy(2500)
@@ -106,8 +106,12 @@ class ZoomControlTest {
     @Test
     fun releasingNearALensSnapsOntoIt() {
         show(2.8f)
-        // A slow, short drag (no flick) toward 3x.
-        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + 25f, endX = centerX - 25f, durationMillis = 1200) }
+        // A slow, short drag (no flick) toward 3x. In dp so it means the same on any screen:
+        // ~16 dp of ruler after the touch slop lands on 3x; the snap window is about ±9 dp.
+        compose.onNodeWithTag("zoom").performTouchInput {
+            val half = 24.dp.toPx() / 2
+            swipeLeft(startX = centerX + half, endX = centerX - half, durationMillis = 1200)
+        }
         compose.waitForIdle()
         assertEquals(3f, zoom, 1e-3f)
     }
@@ -115,10 +119,10 @@ class ZoomControlTest {
     @Test
     fun aFlickKeepsGoing() {
         show(1f)
-        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + 40f, endX = centerX - 40f, durationMillis = 40) }
+        compose.onNodeWithTag("zoom").performTouchInput { swipeLeft(startX = centerX + 40.dp.toPx(), endX = centerX - 40.dp.toPx(), durationMillis = 40) }
         compose.waitForIdle()
         // 80 px is only ~a tenth of the ruler; momentum should carry well past that.
-        val dragOnly = app.onyx.camera.camera.ZoomMath.zoomAt(app.onyx.camera.camera.ZoomMath.position(1f, 0.6f, 30f) + 80f / 900f / compose.density.density, 0.6f, 30f)
+        val dragOnly = app.onyx.camera.camera.ZoomMath.zoomAt(app.onyx.camera.camera.ZoomMath.position(1f, 0.6f, 30f) + 80f / 900f, 0.6f, 30f)
         assertTrue("flick reached $zoom, drag alone ~$dragOnly", zoom > dragOnly)
     }
 
