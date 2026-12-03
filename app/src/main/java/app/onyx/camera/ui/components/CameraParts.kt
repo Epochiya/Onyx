@@ -60,6 +60,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import app.onyx.camera.ui.fx.backdropSource
+import app.onyx.camera.ui.fx.glass
+import app.onyx.camera.ui.fx.breathingGlow
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +93,7 @@ fun Viewfinder(
     zoomHint: Float = 1f,
     look: app.onyx.camera.editor.EditParams? = null,
     lookCube: app.onyx.camera.editor.GpuCube? = null,
+    backdrop: app.onyx.camera.ui.fx.Backdrop? = null,
     onTexture: (SurfaceTexture?) -> Unit,
     onTap: (Float, Float) -> Unit,
     onLongPress: () -> Unit,
@@ -154,6 +158,8 @@ fun Viewfinder(
             },
             modifier = Modifier
                 .fillMaxSize()
+                // Glass panels frost over the live picture (with its look applied).
+                .then(if (backdrop != null) Modifier.backdropSource(backdrop) else Modifier)
                 .onSizeChanged { vfSize = it }
                 // A mode's look runs live on the preview; the saved file stays untouched.
                 .graphicsLayer { renderEffect = lookEffect },
@@ -233,7 +239,7 @@ fun LensPills(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Box(
         Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xA0000000))
+            .glass(RoundedCornerShape(999.dp), Color(0x8C000000))
             .padding(4.dp),
     ) {
         Box(
@@ -348,6 +354,8 @@ fun ShutterButton(busy: Boolean, accentRing: Boolean, onClick: () -> Unit, video
     Box(
         Modifier
             .size(80.dp)
+            // A soft light that breathes around the shutter while it waits.
+            .breathingGlow(if (recording) Color(0xFFE5484D) else c.accent, 62.dp, on = !busy || recording)
             .clickable(source, null, role = Role.Button) {
                 view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                 onClick()

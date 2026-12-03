@@ -53,6 +53,12 @@ import app.onyx.camera.ui.CameraViewModel
 import app.onyx.camera.ui.Screen
 import app.onyx.camera.ui.LaunchSequence
 import app.onyx.camera.ui.ModeBuilder
+import app.onyx.camera.ui.fx.Living
+import app.onyx.camera.ui.fx.LivingBackground
+import app.onyx.camera.ui.fx.LocalTilt
+import app.onyx.camera.ui.fx.Tilt
+import app.onyx.camera.ui.fx.TiltSensor
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -66,6 +72,10 @@ class MainActivity : ComponentActivity() {
 
     private val vm: CameraViewModel by viewModels()
     private val editor: EditorViewModel by viewModels()
+
+    // Controls drift a few pixels with the phone's tilt.
+    private val tilt = Tilt()
+    private val tiltSensor by lazy { TiltSensor(this, tilt) }
     private lateinit var orientation: OrientationEventListener
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +93,7 @@ class MainActivity : ComponentActivity() {
             val settings by vm.settings.collectAsStateWithLifecycle()
             val s = settings ?: AppSettings()
             OnyxTheme(s.theme, s.accent) {
+              CompositionLocalProvider(LocalTilt provides tilt) {
                 var granted by remember {
                     mutableStateOf(ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
                 }
@@ -130,6 +141,7 @@ class MainActivity : ComponentActivity() {
                         null -> {}
                     }
                 }
+              }
             }
         }
     }
@@ -154,7 +166,7 @@ class MainActivity : ComponentActivity() {
                 enter = slideInHorizontally(Motion.sheet) { it } + fadeIn(Motion.fade()),
                 exit = slideOutHorizontally(Motion.sheet) { it } + fadeOut(Motion.fade()),
             ) {
-                SettingsScreen(vm, s, ui, onReplayIntro)
+                Living(Modifier.fillMaxSize()) { SettingsScreen(vm, s, ui, onReplayIntro) }
             }
             // The editor grows out of the thumbnail in the bottom-left corner.
             AnimatedVisibility(
@@ -162,7 +174,8 @@ class MainActivity : ComponentActivity() {
                 enter = scaleIn(Motion.bouncy(), initialScale = 0.15f, transformOrigin = TransformOrigin(0.12f, 0.93f)) + fadeIn(Motion.fade(160)),
                 exit = scaleOut(Motion.snappy(), targetScale = 0.15f, transformOrigin = TransformOrigin(0.12f, 0.93f)) + fadeOut(Motion.fade(200)),
             ) {
-                EditorScreen(editor, editorState, onClose = { vm.show(Screen.CAMERA) })
+                // Barely-there life in the editor: colour judgement needs a calm, near-neutral surround.
+                Living(Modifier.fillMaxSize(), strength = 0.06f) { EditorScreen(editor, editorState, onClose = { vm.show(Screen.CAMERA) }) }
             }
             // The mode builder rises from the mode carousel.
             AnimatedVisibility(
@@ -172,7 +185,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 val draft = ui.editingMode
                 if (draft != null) {
-                    ModeBuilder(vm, draft, ui.backLenses, existing = s.customModes.any { it.id == draft.id })
+                    Living(Modifier.fillMaxSize()) { ModeBuilder(vm, draft, ui.backLenses, existing = s.customModes.any { it.id == draft.id }) }
                 }
             }
         }
@@ -204,11 +217,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        tiltSensor.start()
         orientation.enable()
         vm.onResume()
     }
 
     override fun onPause() {
+        tiltSensor.stop()
         vm.onPause()
         orientation.disable()
         super.onPause()
@@ -228,8 +243,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PermissionScreen(onAsk: () -> Unit) {
     val c = LocalOnyx.current
+    LivingBackground(Modifier.fillMaxSize())
     Column(
-        Modifier.fillMaxSize().background(c.bg).padding(32.dp),
+        Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

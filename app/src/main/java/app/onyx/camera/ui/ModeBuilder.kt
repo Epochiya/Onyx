@@ -82,7 +82,6 @@ fun ModeBuilder(vm: CameraViewModel, start: ShootMode, lenses: List<Lens>, exist
     Column(
         Modifier
             .fillMaxSize()
-            .background(c.bg)
             .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()

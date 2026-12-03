@@ -12,6 +12,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
+import androidx.compose.runtime.CompositionLocalProvider
+import app.onyx.camera.ui.fx.LivingBackground
+import app.onyx.camera.ui.fx.LocalBackdrop
+import app.onyx.camera.ui.fx.glass
+import app.onyx.camera.ui.fx.parallax
+import app.onyx.camera.ui.fx.rememberBackdrop
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.remember
@@ -112,14 +118,17 @@ fun CameraScreen(
     val topShift = with(density) { -48.dp.toPx() }
     val bottomShift = with(density) { 90.dp.toPx() }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(c.bg),
-    ) {
+    // The viewfinder is recorded once so floating panels can frost over it.
+    val backdrop = rememberBackdrop()
+    CompositionLocalProvider(LocalBackdrop provides backdrop) {
+    Box(Modifier.fillMaxSize()) {
+    // A slow aurora breathes under the controls.
+    LivingBackground(Modifier.fillMaxSize(), strength = 0.2f)
+    Column(Modifier.fillMaxSize()) {
         // ---- top bar ----
         Row(
             Modifier
+                .parallax(4.dp)
                 .graphicsLayer { translationY = (1f - topIn.value) * topShift; alpha = topIn.value.coerceIn(0f, 1f) }
                 .statusBarsPadding()
                 .fillMaxWidth()
@@ -156,6 +165,7 @@ fun CameraScreen(
                 // Onyx Log is viewed back in normal contrast; otherwise the mode's own look.
                 look = if (ui.logActive) logMonitor else ui.mode.look,
                 lookCube = ui.lookCube,
+                backdrop = backdrop,
                 onTexture = vm::onTexture,
                 onTap = vm::tapFocus,
                 onLongPress = vm::clearFocus,
@@ -172,7 +182,7 @@ fun CameraScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 if (!ui.front) {
-                    LensPills(ui.backLenses.map { it.label }, ui.backIndex, vm::selectLens)
+                    Box(Modifier.parallax(9.dp)) { LensPills(ui.backLenses.map { it.label }, ui.backIndex, vm::selectLens) }
                     Spacer(Modifier.height(10.dp))
                 }
                 AnimatedVisibility(
@@ -185,7 +195,7 @@ fun CameraScreen(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg, c.bg), startY = 0f, endY = 40f)),
+                        .background(Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg.copy(alpha = 0.7f), c.bg.copy(alpha = 0.55f)), startY = 0f, endY = 40f)),
                 ) {
                     // Cine: set two focus points, then pull between them.
                     AnimatedVisibility(
@@ -254,6 +264,8 @@ fun CameraScreen(
             }
         }
     }
+    }
+    }
 }
 
 @Composable
@@ -279,8 +291,8 @@ private fun ReadoutChip(ui: UiState, r: Readout, modifier: Modifier) {
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color(0x80000000))
+            .parallax(5.dp)
+            .glass(RoundedCornerShape(10.dp), Color(0x80000000))
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
 }
@@ -480,8 +492,7 @@ private fun AdvancedSheet(vm: CameraViewModel, ui: UiState, readout: Readout) {
         Modifier
             .padding(horizontal = 10.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
-            .background(c.glass)
+            .glass(RoundedCornerShape(26.dp), c.glass)
             .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -595,8 +606,7 @@ private fun MessageToast(message: String?, onDismiss: () -> Unit, modifier: Modi
             modifier = Modifier
                 .padding(horizontal = 24.dp)
                 .springClick(onClick = onDismiss)
-                .clip(RoundedCornerShape(14.dp))
-                .background(c.surface)
+                .glass(RoundedCornerShape(14.dp), c.glass)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         )
     }
